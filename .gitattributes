@@ -1,0 +1,2 @@
+# The source manifest checks exact bytes across platforms.
+* text=auto eol=lf

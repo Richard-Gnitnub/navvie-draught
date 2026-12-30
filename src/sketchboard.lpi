@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CONFIG>
+  <ProjectOptions>
+    <Version Value="12"/>
+    <General>
+      <SessionStorage Value="InProjectDir"/>
+      <Title Value="Open Sketchboard"/>
+      <ResourceType Value="res"/>
+    </General>
+    <BuildModes Count="1"><Item1 Name="Default" Default="True"/></BuildModes>
+    <RequiredPackages Count="1"><Item1><PackageName Value="LCL"/></Item1></RequiredPackages>
+    <Units Count="6">
+      <Unit0><Filename Value="sketchboard.lpr"/><IsPartOfProject Value="True"/></Unit0>
+      <Unit1><Filename Value="sbwindow.pas"/><IsPartOfProject Value="True"/></Unit1>
+      <Unit2><Filename Value="sbcanvas.pas"/><IsPartOfProject Value="True"/></Unit2>
+      <Unit3><Filename Value="sbmodel.pas"/><IsPartOfProject Value="True"/></Unit3>
+      <Unit4><Filename Value="sbpaint.pas"/><IsPartOfProject Value="True"/></Unit4>
+      <Unit5><Filename Value="sbassets.pas"/><IsPartOfProject Value="True"/></Unit5>
+    </Units>
+  </ProjectOptions>
+  <CompilerOptions>
+    <Version Value="11"/>
+    <Target><Filename Value="build/sketchboard"/></Target>
+    <SearchPaths>
+      <OtherUnitFiles Value="$(LazarusDir)/components/aggpas/src"/>
+      <UnitOutputDirectory Value="build/units/$(TargetCPU)-$(TargetOS)/$(LCLWidgetType)"/>
+    </SearchPaths>
+    <Linking><Options><Win32><GraphicApplication Value="True"/></Win32></Options></Linking>
+  </CompilerOptions>
+</CONFIG>
