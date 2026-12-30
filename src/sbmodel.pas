@@ -8,16 +8,28 @@ interface
 uses Classes, fpjson, Graphics;
 
 type
+  TItemCheck = (icStructure, icPictures, icFull);
+  TItemTotals = record
+    Count: Integer;
+    Pixels: Int64;
+  end;
   TSBMatrix = record
     A, B, C, D, TX, TY: Double;
   end;
 
 const
+  MaxDrawing = 64 * 1024 * 1024;
+  MaxItems = 10000;
+  MinPlacementScale = 1e-8;
   IdentityMatrix: TSBMatrix = (A: 1; B: 0; C: 0; D: 1; TX: 0; TY: 0);
 
 function MatrixOf(Obj: TJSONObject): TSBMatrix;
 function Compose(const Outer, Inner: TSBMatrix): TSBMatrix;
 procedure TransformItem(Obj: TJSONObject; const M: TSBMatrix);
+procedure CheckTransform(const M: TSBMatrix);
+procedure CheckItem(Obj: TJSONObject; Level: Integer; var Total: TItemTotals; Mode: TItemCheck);
+procedure CheckPage(W,H: Double);
+procedure CheckPlacement(X,Y,Scale: Double);
 function NewDrawing: TJSONObject;
 procedure RefreshTrack(Doc, Track: TJSONObject);
 function LoadDrawing(const FileName: string): TJSONObject;
@@ -34,7 +46,6 @@ uses {$IFDEF WINDOWS}Windows,{$ENDIF}
   SysUtils, Math, base64, jsonparser, jsonscanner, LazUTF8, FPReadJPEG;
 
 const
-  MaxDrawing = 64 * 1024 * 1024;
   MaxPicture = 16 * 1024 * 1024;
 
 function MatrixOf(Obj: TJSONObject): TSBMatrix;
@@ -163,84 +174,116 @@ begin
     Require(S[I] in ['0'..'9', 'a'..'f', 'A'..'F'], 'Invalid colour.');
 end;
 
-procedure CheckItems(Items: TJSONArray; Level: Integer; var Count: Integer; var Pixels: Int64);
+procedure CheckTransform(const M: TSBMatrix);
+begin
+  with M do begin
+    Require((Abs(A)<=1e7) and (Abs(B)<=1e7) and (Abs(C)<=1e7) and
+      (Abs(D)<=1e7) and (Abs(TX)<=1e7) and (Abs(TY)<=1e7), 'Invalid transform.');
+    Require(Abs(A*D-B*C)>1e-12, 'Singular transform.');
+  end;
+end;
+
+procedure CheckPage(W,H: Double);
+begin
+  Require(InRange(W,25,600) and InRange(H,25,600), 'Invalid page size.');
+end;
+
+procedure CheckPlacement(X,Y,Scale: Double);
+begin
+  Require((Abs(X)<=1e10) and (Abs(Y)<=1e10) and InRange(Scale,MinPlacementScale,100),
+    'Invalid track placement.');
+end;
+
+procedure ValidateItem(Obj: TJSONObject; const K: string);
+var J,N: Integer; Points,P,T: TJSONArray;
+begin
+  if Obj.Find('transform') <> nil then begin
+    T := Obj.Arrays['transform'];
+    Require(T.Count = 6, 'Invalid transform length.');
+    for J := 0 to 5 do Require(T[J] is TJSONNumber, 'Invalid transform.');
+    CheckTransform(MatrixOf(Obj));
+  end;
+  if Obj.Find('opacity') <> nil then Require(Numeric(Obj['opacity'], 0, 1), 'Invalid opacity.');
+  if Obj.Find('behind') <> nil then Require(Obj.Types['behind'] = jtBoolean, 'Invalid layer.');
+  if K = 'group' then Exit;
+  CheckColour(Obj, 'fill'); CheckColour(Obj, 'stroke');
+  if Obj.Find('width') <> nil then Require(Numeric(Obj['width'], 0.01, 100), 'Invalid line width.');
+  Points := Obj.Arrays['points'];
+  if K = 'text' then N := 1
+  else if (K = 'line') or (K = 'rect') or (K = 'ellipse') or (K = 'image') then N := 2
+  else if K = 'curve' then N := 3
+  else if K = 'polygon' then begin
+    N := Points.Count;
+    Require((N >= 3) and (N <= 50000), 'Invalid polygon.');
+  end else raise EConvertError.Create('Unsupported drawing object.');
+  Require(Points.Count = N, 'Incorrect number of points.');
+  for J := 0 to N-1 do begin
+    P := Points.Arrays[J];
+    Require((P.Count = 2) and Numeric(P[0], -1e7, 1e7) and Numeric(P[1], -1e7, 1e7),
+      'Invalid artwork point.');
+  end;
+  if K = 'text' then begin
+    Require((Obj.Types['text'] = jtString) and (UTF8Length(Obj.Strings['text']) <= 4096) and
+      (Obj.Types['font'] = jtString) and InRange(UTF8Length(Obj.Strings['font']), 1, 256) and
+      Numeric(Obj.Find('size'), 1, 400), 'Invalid lettering.');
+    if Obj.Find('bold') <> nil then Require(Obj.Types['bold'] = jtBoolean, 'Invalid font weight.');
+  end;
+end;
+
+function PictureStream(const Data: string; out W,H: Int64): TStringStream; forward;
+
+procedure CheckItem(Obj: TJSONObject; Level: Integer; var Total: TItemTotals; Mode: TItemCheck);
 var
-  I, J, N: Integer;
-  Obj: TJSONObject;
+  Children: TJSONArray;
+  I: Integer;
   K: string;
-  Points, P, T: TJSONArray;
+  W,H: Int64;
   Pic: TPicture;
 begin
-  Inc(Count, Items.Count);
-  Require((Level < 24) and (Count <= 10000), 'Too many objects or nested groups.');
-  for I := 0 to Items.Count - 1 do begin
-    Obj := Items.Objects[I];
-    K := Obj.Strings['kind'];
-    if Obj.Find('transform') <> nil then begin
-      T := Obj.Arrays['transform'];
-      Require(T.Count = 6, 'Invalid transform length.');
-      for J := 0 to 5 do Require(Numeric(T[J], -1e7, 1e7), 'Invalid transform.');
-      with MatrixOf(Obj) do Require(Abs(A*D-B*C) > 1e-12, 'Singular transform.');
-    end;
-    if Obj.Find('opacity') <> nil then Require(Numeric(Obj['opacity'], 0, 1), 'Invalid opacity.');
-    if Obj.Find('behind') <> nil then Require(Obj.Types['behind'] = jtBoolean, 'Invalid layer.');
-    if K = 'group' then begin
-      Require(Obj.Arrays['items'].Count > 0, 'Empty group.');
-      CheckItems(Obj.Arrays['items'], Level + 1, Count, Pixels);
-      Continue;
-    end;
-    CheckColour(Obj, 'fill'); CheckColour(Obj, 'stroke');
-    if Obj.Find('width') <> nil then Require(Numeric(Obj['width'], 0.01, 100), 'Invalid line width.');
-    Points := Obj.Arrays['points'];
-    if K = 'text' then N := 1
-    else if (K = 'line') or (K = 'rect') or (K = 'ellipse') or (K = 'image') then N := 2
-    else if K = 'curve' then N := 3
-    else if K = 'polygon' then begin
-      N := Points.Count;
-      Require((N >= 3) and (N <= 50000), 'Invalid polygon.');
-    end else raise EConvertError.Create('Unsupported drawing object.');
-    Require(Points.Count = N, 'Incorrect number of points.');
-    for J := 0 to N-1 do begin
-      P := Points.Arrays[J];
-      Require((P.Count = 2) and Numeric(P[0], -1e7, 1e7) and Numeric(P[1], -1e7, 1e7),
-        'Invalid artwork point.');
-    end;
-    if K = 'text' then begin
-      Require((Obj.Types['text'] = jtString) and (UTF8Length(Obj.Strings['text']) <= 4096) and
-        (Obj.Types['font'] = jtString) and InRange(UTF8Length(Obj.Strings['font']), 1, 256) and
-        Numeric(Obj.Find('size'), 1, 400), 'Invalid lettering.');
-      if Obj.Find('bold') <> nil then Require(Obj.Types['bold'] = jtBoolean, 'Invalid font weight.');
-    end;
-    if K = 'image' then begin
-      Require(Obj.Types['data'] = jtString, 'Missing picture.');
+  Inc(Total.Count);
+  Require((Level < 24) and (Total.Count <= MaxItems), 'Too many objects or nested groups.');
+  K := Obj.Strings['kind'];
+  if Mode=icFull then ValidateItem(Obj,K);
+  if K='group' then begin
+    Children := Obj.Arrays['items'];
+    Require(Children.Count>0, 'Empty group.');
+    for I:=0 to Children.Count-1 do CheckItem(Children.Objects[I],Level+1,Total,Mode);
+  end else if (K='image') and (Mode<>icStructure) then begin
+    Require(Obj.Types['data']=jtString, 'Missing picture.');
+    // Existing images were decoded on import or load. Only their dimensions are needed here.
+    if Mode=icFull then begin
       Pic := DecodePicture(Obj.Strings['data']);
       try
-        Inc(Pixels, Int64(Pic.Width) * Pic.Height);
-        Require(Pixels <= 64000000, 'Drawing exceeds 64 megapixels of pictures.');
+        W := Pic.Width;
+        H := Pic.Height;
       finally
         Pic.Free;
       end;
-    end;
+    end else PictureStream(Obj.Strings['data'],W,H).Free;
+    Inc(Total.Pixels,W*H);
+    Require(Total.Pixels<=64000000, 'Drawing exceeds 64 megapixels of pictures.');
   end;
 end;
 
 procedure ValidateDrawing(Doc: TJSONObject);
 var
   P: TJSONArray;
-  Count: Integer;
-  Pixels: Int64;
+  I: Integer;
+  Total: TItemTotals;
   X1, Y1, X2, Y2: Double;
 begin
   CheckVersion(Doc, 5);
   P := Doc.Arrays['page'];
-  Require((P.Count = 2) and Numeric(P[0], 25, 600) and Numeric(P[1], 25, 600), 'Invalid page size.');
+  Require((P.Count=2) and (P[0] is TJSONNumber) and (P[1] is TJSONNumber), 'Invalid page size.');
+  CheckPage(P.Floats[0],P.Floats[1]);
   P := Doc.Arrays['placement'];
-  Require((P.Count = 3) and Numeric(P[0], -1e10, 1e10) and Numeric(P[1], -1e10, 1e10) and
-    Numeric(P[2], 1e-8, 100), 'Invalid track placement.');
+  Require((P.Count=3) and (P[0] is TJSONNumber) and (P[1] is TJSONNumber) and
+    (P[2] is TJSONNumber), 'Invalid track placement.');
+  CheckPlacement(P.Floats[0],P.Floats[1],P.Floats[2]);
   if not Doc.Nulls['track'] then CheckTrack(Doc.Objects['track'], X1, Y1, X2, Y2);
-  Count := 0;
-  Pixels := 0;
-  CheckItems(Doc.Arrays['items'], 0, Count, Pixels);
+  Total := Default(TItemTotals);
+  P := Doc.Arrays['items'];
+  for I:=0 to P.Count-1 do CheckItem(P.Objects[I],0,Total,icFull);
 end;
 
 function ReadBytes(const FileName: string; SizeLimit: Integer): string;
@@ -353,11 +396,10 @@ begin
   end;
 end;
 
-function DecodePicture(const Data: string): TPicture;
+function PictureStream(const Data: string; out W,H: Int64): TStringStream;
 var
   Bytes: string;
   S: TStringStream;
-  W, H: Int64;
 begin
   Require((Length(Data) mod 4 = 0) and (Length(Data) <= 4 * ((MaxPicture + 2) div 3)),
     'Invalid or oversized picture data.');
@@ -382,6 +424,18 @@ begin
     end else raise EConvertError.Create('Choose a PNG, JPEG or BMP picture.');
     Require((W > 0) and (H > 0) and (W <= 16000000 div H), 'Invalid picture size or over 16 megapixels.');
     S.Position := 0;
+    Result := S;
+  except
+    S.Free;
+    raise;
+  end;
+end;
+
+function DecodePicture(const Data: string): TPicture;
+var S: TStringStream; W,H: Int64;
+begin
+  S := PictureStream(Data,W,H);
+  try
     Result := TPicture.Create;
     try
       Result.LoadFromStream(S);

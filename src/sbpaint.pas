@@ -19,7 +19,7 @@ function LabelSize(Item: TJSONObject): TPoint; // hundredths of a page millimetr
 implementation
 
 uses SysUtils, Math, GraphType, IntfGraphics, FPImage, FPWritePNG, FPImgCmn, fpPDF,
-  agg_basics, agg_fpimage, agg_lcl;
+  agg_basics, agg_fpimage, agg_lcl, agg_vertex_source;
 
 const
   DPI = 300;
@@ -40,6 +40,7 @@ type
 
   TBoardCanvas = class(TAggLCLCanvas)
     PDF: TBoardPDF;
+    procedure Rasterize(Source: vertex_source_ptr; Filling: Boolean);
     procedure FinishPath(Mode: TAggDrawPathFlag = AGG_FillAndStroke);
     procedure EmbedImage(Img: TAggFPImage; X, Y, W, H: Double);
   end;
@@ -84,6 +85,95 @@ begin
   Result := Result + 'cm'#10;
 end;
 
+// AggPas converts to signed 24.8 before its rasterizer clips. Clip each
+// transformed fill or expanded stroke contour in doubles first.
+procedure TBoardCanvas.Rasterize(Source: vertex_source_ptr; Filling: Boolean);
+type
+  TVertex = array[0..1] of Double;
+  TContour = array of TVertex;
+var
+  Points, Scratch: TContour;
+  P: TVertex;
+  Count: Integer;
+  Cmd: Cardinal;
+  NeedsClip: Boolean;
+
+  // Sutherland-Hodgman against one side of the viewport.
+  procedure Clip(Axis: Integer; Limit: Double; KeepAbove: Boolean);
+  var
+    Prev, Curr: TVertex;
+    I, N, Other: Integer;
+    PrevIn, CurrIn: Boolean;
+    Swap: TContour;
+  begin
+    if Count = 0 then Exit;
+    Other := 1 - Axis;
+    if Length(Scratch) < 2 * Count then SetLength(Scratch, 2 * Count);
+    Prev := Points[Count-1];
+    PrevIn := (Prev[Axis] >= Limit) = KeepAbove;
+    N := 0;
+    for I := 0 to Count-1 do begin
+      Curr := Points[I];
+      CurrIn := (Curr[Axis] >= Limit) = KeepAbove;
+      if PrevIn <> CurrIn then begin
+        Scratch[N][Axis] := Limit;
+        Scratch[N][Other] := Prev[Other] + (Curr[Other] - Prev[Other]) *
+          ((Limit - Prev[Axis]) / (Curr[Axis] - Prev[Axis]));
+        Inc(N);
+      end;
+      if CurrIn then begin
+        Scratch[N] := Curr;
+        Inc(N);
+      end;
+      Prev := Curr;
+      PrevIn := CurrIn;
+    end;
+    Count := N;
+    Swap := Points;
+    Points := Scratch;
+    Scratch := Swap;
+  end;
+
+  procedure FlushContour;
+  var
+    I: Integer;
+  begin
+    if Count = 0 then Exit;
+    // Leave the last pixel of antialiasing to the rasterizer.
+    if NeedsClip then begin
+      Clip(0, -1, True);
+      Clip(0, Image.Width + 1, False);
+      Clip(1, -1, True);
+      Clip(1, Image.Height + 1, False);
+    end;
+    if Count >= 3 then begin
+      m_rasterizer.move_to_d(Points[0][0], Points[0][1]);
+      for I := 1 to Count-1 do m_rasterizer.line_to_d(Points[I][0], Points[I][1]);
+      m_rasterizer.close_polygon;
+    end;
+    Count := 0;
+    NeedsClip := False;
+  end;
+
+begin
+  Count := 0;
+  NeedsClip := False;
+  m_rasterizer.reset;
+  Source^.rewind(0);
+  repeat
+    Cmd := Source^.vertex(@P[0], @P[1]);
+    if not is_line_to(Cmd) then FlushContour;
+    if is_vertex(Cmd) then begin
+      if Count = Length(Points) then SetLength(Points, 2 * Count + 16);
+      if (P[0] < 0) or (P[0] > Image.Width) or (P[1] < 0) or (P[1] > Image.Height) then
+        NeedsClip := True;
+      Points[Count] := P;
+      Inc(Count);
+    end;
+  until is_stop(Cmd);
+  Render(Filling);
+end;
+
 procedure TBoardCanvas.FinishPath(Mode: TAggDrawPathFlag);
 var
   Data: TMemoryStream;
@@ -108,14 +198,15 @@ var
   end;
 
 begin
-  if PDF = nil then begin
-    AggDrawPath(Mode);
-    Exit;
-  end;
   Fill := Brush.AggColor;
   Stroke := Pen.AggColor;
   if Mode = AGG_StrokeOnly then Fill.A := 0;
   if Mode = AGG_FillOnly then Stroke.A := 0;
+  if PDF = nil then begin
+    if Fill.A <> 0 then Rasterize(@m_pathTransform, True);
+    if (Stroke.A <> 0) and (Pen.AggLineWidth > 0) then Rasterize(@m_strokeTransform, False);
+    Exit;
+  end;
   Alpha := Max(Fill.A, Stroke.A);
   if Alpha = 0 then Exit;
   Data := TMemoryStream.Create;

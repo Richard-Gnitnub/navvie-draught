@@ -23,6 +23,38 @@ const
   PNGName = 'build/paint/willowbrook.png';
   PDFName = 'build/paint/willowbrook.pdf';
 
+procedure CheckProjectedPaths;
+const
+  // At 10 pixels/mm these X coordinates fall one 24-bit wrap away from the view.
+  Drawing = '{"version":1,"page":[25,25],"placement":[0,0,1],"track":null,"items":[' +
+    '{"kind":"rect","fill":"#ff0000","stroke":"none","points":[[1677731.6,1],[1677739.6,9]]},' +
+    '{"kind":"rect","fill":"#0000ff","stroke":"none","points":[[-1677711.6,11],[1677739.6,15]]},' +
+    '{"kind":"line","width":1,"stroke":"#ff0000","points":[[-1677711.6,20],[1677739.6,20]]},' +
+    '{"kind":"line","width":1,"stroke":"#000000","transform":[1,1,0,1,0,10],' +
+    '"points":[[-1677711.6,0],[1677739.6,0]]}]}';
+var
+  Doc: TJSONObject;
+  B: TBitmap;
+begin
+  Doc := ParseDrawing(Drawing);
+  B := TBitmap.Create;
+  try
+    B.SetSize(250,250);
+    PaintDrawing(Doc, B.Canvas, 0, 0, 10);
+    Assert(B.Canvas.Pixels[140,50] = clWhite, 'Off-page rectangle wrapped into view');
+    Assert((B.Canvas.Pixels[5,130] = clBlue) and (B.Canvas.Pixels[245,130] = clBlue),
+      'Clipping lost a fill across the viewport');
+    Assert((B.Canvas.Pixels[5,200] = clRed) and (B.Canvas.Pixels[245,200] = clRed),
+      'Clipping lost a stroke across the viewport');
+    // The shear puts this line at y = x + 100 pixels. Clamping endpoints loses the offset.
+    Assert((B.Canvas.Pixels[120,220] = clBlack) and (B.Canvas.Pixels[180,180] = clWhite),
+      'Clipping changed a transformed diagonal');
+  finally
+    B.Free;
+    Doc.Free;
+  end;
+end;
+
 procedure CheckScene;
 var
   Doc: TJSONObject;
@@ -159,6 +191,7 @@ end;
 
 begin
   ForceDirectories('build/paint');
+  CheckProjectedPaths;
   CheckScene;
   CheckRenderedPDF;
   CheckExport;

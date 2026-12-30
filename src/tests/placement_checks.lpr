@@ -3,7 +3,7 @@ program placement_checks;
 {$mode objfpc}{$H+}{$assertions on}
 
 uses Interfaces, Forms, Classes, Types, SysUtils, Graphics, Controls, LCLType,
-  sbmodel, sbassets, sbcanvas;
+  fpjson, jsonparser, sbmodel, sbassets, sbcanvas;
 
 // SB-ASSETS-R01. Retain the off-sheet, stale hover, ignored pan and fixed-scale
 // cases. A rejected gesture must leave both the document and history untouched.
@@ -12,6 +12,8 @@ type
     procedure CheckCancel;
     procedure CheckGesture;
     procedure CheckScale;
+    procedure CheckLimits;
+    procedure CheckSmallScale;
     procedure CheckShed(X,Y,W: Double);
   end;
 
@@ -128,6 +130,163 @@ begin
   ValidateDrawing(Doc);
 end;
 
+procedure TPlacementCanvas.CheckLimits;
+const
+  Line = '{"kind":"line","points":[[0,0],[1,0]]}';
+  Picture = 'build/checks/large.png';
+type
+  TAttempt = (duplicate, group, ungroup, move, refit, pictureImport, drop);
+var
+  M: TSBMatrix;
+  Obj: TJSONObject;
+  I: Integer;
+  Img: TPortableNetworkGraphic;
+  procedure Reject(Attempt: TAttempt);
+  var
+    Before,Past,Future: string;
+    Pick: TJSONObject;
+    Count: Integer;
+    Rev: QWord;
+    Rejected: Boolean;
+  begin
+    Before := Doc.AsJSON;
+    Rev := Revision;
+    Pick := Selected;
+    Count := SelectionCount;
+    Past := UndoStack.Text;
+    Future := RedoStack.Text;
+    Rejected := False;
+    try
+      case Attempt of
+        duplicate: Operate(opDuplicate);
+        group: Operate(opGroup);
+        ungroup: Operate(opUngroup);
+        move: Transform(M);
+        refit: Reframe(120,84);
+        pictureImport: PlacePicture(Picture);
+        drop: DropScenery(Point(170,200));
+      end;
+    except
+      on E: EConvertError do Rejected := True;
+    end;
+    Assert(Rejected,'Accepted invalid edit '+IntToStr(Ord(Attempt)));
+    Assert((Doc.AsJSON=Before) and (Revision=Rev) and (Selected=Pick) and
+      (SelectionCount=Count) and (UndoStack.Text=Past) and (RedoStack.Text=Future),
+      'Rejected edit changed the drawing, selection or history');
+  end;
+begin
+  Replace(NewDrawing);
+  Obj := GetJSON(Line) as TJSONObject;
+  for I:=1 to 23 do
+    Obj := TJSONObject.Create(['kind','group','items',TJSONArray.Create([Obj])]);
+  Items.Add(Obj);
+  Items.Add(GetJSON(Line));
+  SelectAll;
+  ValidateDrawing(Doc);
+  Reject(group);
+
+  Replace(NewDrawing);
+  Items.Add(GetJSON(Line));
+  Items.Add(GetJSON(Line));
+  SelectAll;
+  M := IdentityMatrix;
+  M.A := 0.0001;
+  M.D := 0.0001;
+  Transform(M);
+  Operate(opGroup);
+  Transform(M);
+  ValidateDrawing(Doc);
+  Reject(ungroup);
+  Reject(move);
+  Undo;
+  SelectAll;
+  M := IdentityMatrix;
+  M.TX := 10000001;
+  Reject(move);
+  Undo(True);
+  ValidateDrawing(Doc);
+
+  Replace(NewDrawing);
+  Items.Add(GetJSON(Line));
+  Items.Add(GetJSON('{"kind":"line","points":[[0,0],[10000000,1]],"transform":[1000,0,0,1,0,0]}'));
+  SelectAll;
+  Reject(refit);
+  M := IdentityMatrix;
+  M.A := 10001;
+  Reject(move);
+
+  Replace(NewDrawing);
+  for I:=1 to 10000 do Items.Add(GetJSON(Line));
+  SelectAll;
+  Reject(duplicate);
+  Reject(group);
+  PickScenery(scTree);
+  Reject(drop);
+  Choose(stSelect);
+
+  Replace(NewDrawing);
+  Items.Add(GetJSON('{"kind":"line","points":[[0,0],[1,0]],"transform":[1,0,0,1,9999999,0]}'));
+  SelectAll;
+  Reject(duplicate); // The 4 mm copy offset would exceed the translation limit.
+
+  // Five copies occupy 60 megapixels. A sixth must never reach Undo.
+  Replace(NewDrawing);
+  Img := TPortableNetworkGraphic.Create;
+  try
+    Img.SetSize(4000,3000);
+    Img.Canvas.Brush.Color := clRed;
+    Img.Canvas.FillRect(0,0,4000,3000);
+    Img.SaveToFile(Picture);
+  finally
+    Img.Free;
+  end;
+  try
+    PlacePicture(Picture);
+    for I:=2 to 5 do Items.Add(Selected.Clone);
+    Reject(pictureImport);
+    Reject(duplicate);
+    M := IdentityMatrix;
+    M.TX := 1;
+    Transform(M);
+    Undo;
+    Assert((Items.Count=5) and (UndoStack.Count=1),'Undo could not restore valid pictures');
+  finally
+    DeleteFile(Picture);
+  end;
+end;
+
+procedure TPlacementCanvas.CheckSmallScale;
+const
+  Scales: array[0..2] of Double = (1e-8,1e-7,1e-6);
+var
+  S: Double;
+  Combined: TSBMatrix;
+  Reopened,Part: TJSONObject;
+begin
+  for S in Scales do begin
+    Reopened := ParseDrawing('{"version":1,"page":[297,210],"placement":[20,130,1],"items":[],'+
+      '"track":{"version":1,"rails":[[[0,0],[200000,0]]],"sleepers":[]}}');
+    Reopened.Arrays['placement'].Floats[2] := S;
+    Replace(Reopened);
+    ValidateDrawing(Doc);
+    PickScenery(scShed);
+    DropScenery(Point(170,200));
+    Reopened := ParseDrawing(Doc.AsJSON);
+    try
+      Part := Reopened.Arrays['items'].Objects[0];
+      Combined := MatrixOf(Part);
+      while Part.Strings['kind']='group' do begin
+        Part := Part.Arrays['items'].Objects[0];
+        Combined := Compose(Combined,MatrixOf(Part));
+      end;
+      Assert((Abs(Combined.A-S)<1e-15) and (Abs(Combined.D-S)<1e-15) and
+        (Abs(Combined.TX-70)<0.001) and (Abs(Combined.TY-85)<0.001),'Tiny scale misplaced');
+    finally
+      Reopened.Free;
+    end;
+  end;
+end;
+
 var Window: TForm; Board: TPlacementCanvas;
 begin
   Application.Initialize;
@@ -143,6 +302,8 @@ begin
     Board.CheckCancel;
     Board.CheckGesture;
     Board.CheckScale;
+    Board.CheckLimits;
+    Board.CheckSmallScale;
     WriteLn('PASS  scenery drag, click, cancellation, undo, zoom, pan, refit and model scale');
   finally
     Window.Free;

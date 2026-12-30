@@ -15,6 +15,7 @@ type
     procedure CheckBounds(L,T,R,B: Double);
     procedure CheckDrawing;
     procedure CheckTransforms;
+    procedure CheckHits;
     procedure CheckLayers;
     procedure CheckTrack;
     procedure CheckPictures;
@@ -145,6 +146,47 @@ begin
   Press(VK_BACK);
   Assert((SelectionCount=0) and (Items.Count=2));
   ValidateDrawing(Doc);
+end;
+
+procedure TTestCanvas.CheckHits;
+const
+  Prefix = '{"version":1,"page":[297,210],"placement":[0,0,1],"track":null,"items":[';
+begin
+  // At two pixels/mm the selection margin must stay four pixels in every direction.
+  Replace(ParseDrawing(Prefix +
+    '{"kind":"line","points":[[0,0],[2,0]],"transform":[100,0,0,1,0,100]},' +
+    '{"kind":"group","transform":[1,0,5,1,50,20],"items":[' +
+      '{"kind":"line","points":[[0,0],[0,10]],"transform":[1,0,0,2,0,0]}]},' +
+    '{"kind":"ellipse","points":[[0,0],[10,20]],"transform":[10,0,0,1,50,50]}]}'));
+  Tap(130,232);
+  Assert(Selected=Items.Objects[0],'Stretched line missed at two pixels');
+  Tap(130,235);
+  Assert(Selected=nil,'Stretched line caught a click beyond four pixels');
+  Tap(230,92);
+  Assert(Selected=Items.Objects[1],'Sheared group missed its line');
+  Tap(230,96);
+  Assert(Selected=nil,'Sheared group caught a distant click');
+  Tap(230,134);
+  Assert(Selected=Items.Objects[2],'Stretched ellipse missed at four pixels');
+  Tap(338,150);
+  Assert(Selected=nil,'Stretched ellipse caught a distant click');
+
+  Replace(NewDrawing);
+  Choose(stRect);
+  Drag(70,90,150,130);
+  Choose(stEllipse);
+  Drag(200,90,300,90);
+  Choose(stEllipse);
+  Drag(400,90,400,190);
+  ClearSelection;
+  Tap(110,110);
+  Assert(Selected=Items.Objects[0],'Flat ellipses obscured an unrelated object');
+  Tap(250,94);
+  Assert(Selected=Items.Objects[1],'Horizontal ellipse missed its segment');
+  Tap(404,140);
+  Assert(Selected=Items.Objects[2],'Vertical ellipse missed its segment');
+  Tap(400,210);
+  Assert(Selected=nil,'Flat ellipse extended past its endpoint');
 end;
 
 procedure TTestCanvas.CheckLayers;
@@ -342,6 +384,7 @@ begin
     Application.ProcessMessages;
     Board.CheckDrawing;
     Board.CheckTransforms;
+    Board.CheckHits;
     Board.CheckLayers;
     Board.CheckTrack;
     Board.CheckPictures;

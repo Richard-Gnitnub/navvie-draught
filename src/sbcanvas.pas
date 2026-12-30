@@ -229,29 +229,54 @@ begin
   Result := P.Distance(A+D*Single(T)) <= Tolerance;
 end;
 
-function Matches(Obj: TJSONObject; P: TPointF; Tol: Double): Boolean;
+function NearEllipse(P,U,V: TPointF; Tol: Double): Boolean;
+  // Subdivide only arcs close to the click. For an affine image of a unit
+  // circle, the midpoint gap bounds the distance between arc and chord.
+  function NearArc(A,B: TPointF; HalfAngle: Double): Boolean;
+  var Mid,Chord: TPointF; Gap: Double;
+  begin
+    Chord := (A+B)*0.5;
+    Mid := Chord*Single(1/Cos(HalfAngle));
+    Gap := Mid.Distance(Chord);
+    if not NearSegment(P,A,B,Tol+Gap) then Exit(False);
+    if Gap<=Tol*0.001 then Exit(True);
+    Result := NearArc(A,Mid,HalfAngle/2) or NearArc(Mid,B,HalfAngle/2);
+  end;
+begin
+  Result := NearArc(U,V,Pi/4) or NearArc(V,U*(-1),Pi/4) or
+            NearArc(U*(-1),V*(-1),Pi/4) or NearArc(V*(-1),U,Pi/4);
+end;
+
+function Matches(Obj: TJSONObject; Page: TPointF; Tol: Double; const Outer: TSBMatrix): Boolean;
 var
   K: string;
   M: TSBMatrix;
   A: TJSONArray;
-  V,W,Q: TPointF;
+  P,V,W,Q: TPointF;
   I: Integer;
-  D: Double;
+  D,Stroke,RX,RY: Double;
   R: TRectF;
   Filled: Boolean;
+
+  function NearEdge(StartPt,EndPt: TPointF): Boolean;
+  begin
+    // The selection margin is in page units, the pen width in object units.
+    Result := NearSegment(Page,Map(M,StartPt),Map(M,EndPt),Tol) or
+              ((Stroke>0) and NearSegment(P,StartPt,EndPt,Stroke));
+  end;
+
 begin
   K := Obj.Strings['kind'];
-  M := MatrixOf(Obj);
-  D := M.A*M.D-M.B*M.C;
-  if Abs(D)<1e-12 then Exit(False);
-  Q := P-XY(M.TX,M.TY);
-  P := XY((M.D*Q.X-M.C*Q.Y)/D,(M.A*Q.Y-M.B*Q.X)/D);
-  Tol := Tol / Sqrt(Abs(D));
+  M := Compose(Outer,MatrixOf(Obj));
   if K='group' then begin
     A := Obj.Arrays['items'];
-    for I:=A.Count-1 downto 0 do if Matches(A.Objects[I],P,Tol) then Exit(True);
+    for I:=A.Count-1 downto 0 do if Matches(A.Objects[I],Page,Tol,M) then Exit(True);
     Exit(False);
   end;
+  D := M.A*M.D-M.B*M.C;
+  if D=0 then Exit(False);
+  Q := Page-XY(M.TX,M.TY);
+  P := XY((M.D*Q.X-M.C*Q.Y)/D,(M.A*Q.Y-M.B*Q.X)/D);
   A := Obj.Arrays['points'];
   V := Pt(A,0);
   if K='text' then begin
@@ -259,13 +284,14 @@ begin
       Result := InRange(P.X,V.X,V.X+X/100) and InRange(P.Y,V.Y,V.Y+Y/100);
     Exit;
   end;
-  Tol := Max(Tol,Obj.Get('width',0.3)/2);
+  if (K='image') or (Obj.Get('stroke','')='none') then Stroke := 0
+  else Stroke := Obj.Get('width',0.3)/2;
   W := Pt(A,1);
-  if K='line' then Exit(NearSegment(P,V,W,Tol));
+  if K='line' then Exit(NearEdge(V,W));
   if K='curve' then begin
     for I:=1 to 32 do begin
       Q := CurveAt(Pt(A,0),W,Pt(A,2),I/32);
-      if NearSegment(P,V,Q,Tol) then Exit(True);
+      if NearEdge(V,Q) then Exit(True);
       V := Q;
     end;
     Exit(False);
@@ -276,7 +302,7 @@ begin
     V := Pt(A,A.Count-1);
     for I:=0 to A.Count-1 do begin
       W := Pt(A,I);
-      if NearSegment(P,V,W,Tol) then Exit(True);
+      if NearEdge(V,W) then Exit(True);
       if Filled and ((V.Y>P.Y)<>(W.Y>P.Y)) and
          (P.X<V.X+(W.X-V.X)*(P.Y-V.Y)/(W.Y-V.Y)) then Result := not Result;
       V := W;
@@ -287,12 +313,18 @@ begin
   IncludePoint(R,V);
   IncludePoint(R,W);
   if K='ellipse' then begin
-    Q := P-Corner(R,4);
-    D := Hypot(Q.X/Max(0.001,R.Width/2), Q.Y/Max(0.001,R.Height/2));
-    Exit((Filled and (D<=1)) or (Abs(D-1)*Min(R.Width,R.Height)/2<=Tol));
+    RX := R.Width/2;
+    RY := R.Height/2;
+    if (RX=0) or (RY=0) then Exit(NearEdge(V,W));
+    Q := Corner(R,4);
+    if Filled and (Hypot((P.X-Q.X)/RX,(P.Y-Q.Y)/RY)<=1) then Exit(True);
+    Exit(NearEllipse(Page-Map(M,Q),XY(M.A*RX,M.B*RX),XY(M.C*RY,M.D*RY),Tol) or
+         ((Stroke>0) and NearEllipse(P-Q,XY(RX,0),XY(0,RY),Stroke)));
   end;
-  Result := InRange(P.X,R.Left-Tol,R.Right+Tol) and InRange(P.Y,R.Top-Tol,R.Bottom+Tol)
-    and (Filled or (Min(P.X-R.Left,R.Right-P.X)<=Tol) or (Min(P.Y-R.Top,R.Bottom-P.Y)<=Tol));
+  if Filled and InRange(P.X,R.Left,R.Right) and InRange(P.Y,R.Top,R.Bottom) then Exit(True);
+  for I:=0 to 3 do
+    if NearEdge(Corner(R,I),Corner(R,(I+1) mod 4)) then Exit(True);
+  Result := False;
 end;
 
 constructor TSketchCanvas.Create(AOwner: TComponent);
@@ -436,10 +468,11 @@ var
   Lines,Line,Placement: TJSONArray;
   Track: TJSONObject;
   M: TSBMatrix;
-  S,Factor: Double;
+  S,Factor,X,Y: Double;
   P: TPointF;
 begin
   if FPreview then Exit;
+  CheckPage(W,H);
   R := EmptyBox;
   for I:=0 to Items.Count-1 do IncludeItem(R,Items.Objects[I],IdentityMatrix);
   Placement := Doc.Arrays['placement'];
@@ -457,18 +490,25 @@ begin
       end;
     end;
   end;
-  Remember;
-  Doc.Arrays['page'] := TJSONArray.Create([W,H]);
   if R.Left<=R.Right then begin
     Factor := Min((W-20)/Max(1,R.Width),(H-20)/Max(1,R.Height));
     if not Doc.Nulls['track'] then Factor := Min(Factor,100/S);
     M := OffsetBy((W-Factor*(R.Left+R.Right))/2,(H-Factor*(R.Top+R.Bottom))/2);
     M.A := Factor;
     M.D := Factor;
+    for I:=0 to Items.Count-1 do CheckTransform(Compose(M,MatrixOf(Items.Objects[I])));
+    if not Doc.Nulls['track'] then begin
+      X := Placement.Floats[0]*Factor+M.TX;
+      Y := Placement.Floats[1]*Factor+M.TY;
+      S := S*Factor;
+      CheckPlacement(X,Y,S);
+    end;
+  end;
+  Remember;
+  Doc.Arrays['page'] := TJSONArray.Create([W,H]);
+  if R.Left<=R.Right then begin
     for I:=0 to Items.Count-1 do TransformItem(Items.Objects[I],M);
-    if not Doc.Nulls['track'] then
-      Doc.Arrays['placement'] := TJSONArray.Create([Placement.Floats[0]*Factor+M.TX,
-        Placement.Floats[1]*Factor+M.TY,S*Factor]);
+    if not Doc.Nulls['track'] then Doc.Arrays['placement'] := TJSONArray.Create([X,Y,S]);
   end;
   Fit;
 end;
@@ -484,6 +524,7 @@ procedure TSketchCanvas.Transform(const M: TSBMatrix);
 var I: Integer;
 begin
   if FPreview or (SelectionCount=0) then Exit;
+  for I:=0 to SelectionCount-1 do CheckTransform(Compose(M,MatrixOf(TJSONObject(FSelected[I]))));
   Remember;
   for I:=0 to SelectionCount-1 do TransformItem(TJSONObject(FSelected[I]),M);
   Changed;
@@ -551,9 +592,35 @@ var
   Picked,Members: TJSONArray;
   Obj,Child: TJSONObject;
   Below: Boolean;
+  Total: TItemTotals;
 begin
   if FPreview or (SelectionCount=0) or ((Op=opGroup) and not CanGroup) then Exit;
   if (Op=opUngroup) and ((Selected=nil) or (Selected.Strings['kind']<>'group')) then Exit;
+  // Check the whole selection before extracting anything or discarding Redo.
+  Total := Default(TItemTotals);
+  case Op of
+    opGroup:
+      begin
+        Total.Count := 1;
+        for I:=0 to Items.Count-1 do
+          CheckItem(Items.Objects[I],Ord(FSelected.IndexOf(Items[I])>=0),Total,icStructure);
+      end;
+    opDuplicate:
+      begin
+        for I:=0 to Items.Count-1 do CheckItem(Items.Objects[I],0,Total,icPictures);
+        for I:=0 to SelectionCount-1 do begin
+          Obj := TJSONObject(FSelected[I]);
+          CheckTransform(Compose(OffsetBy(4,4),MatrixOf(Obj)));
+          CheckItem(Obj,0,Total,icPictures);
+        end;
+      end;
+    opUngroup:
+      begin
+        Members := Selected.Arrays['items'];
+        for I:=0 to Members.Count-1 do
+          CheckTransform(Compose(MatrixOf(Selected),MatrixOf(Members.Objects[I])));
+      end;
+  end;
   Remember;
   Picked := TJSONArray.Create;
   try
@@ -606,9 +673,19 @@ begin
 end;
 
 procedure TSketchCanvas.Add(Obj: TJSONObject);
+var Total: TItemTotals; I: Integer; Mode: TItemCheck;
 begin
-  Remember;
-  Items.Add(Obj);
+  try
+    Total := Default(TItemTotals);
+    CheckItem(Obj,0,Total,icFull);
+    if Total.Pixels>0 then Mode:=icPictures else Mode:=icStructure;
+    for I:=0 to Items.Count-1 do CheckItem(Items.Objects[I],0,Total,Mode);
+    Remember;
+    Items.Add(Obj);
+  except
+    Obj.Free;
+    raise;
+  end;
   FSelected.Clear;
   FSelected.Add(Obj);
   FDirty := True;
@@ -686,7 +763,7 @@ begin
 end;
 
 procedure TSketchCanvas.DropScenery(P: TPoint);
-var Q: TPointF;
+var Q: TPointF; S: Double;
 begin
   if not Placing then Exit;
   if not OnPaper(P) then begin
@@ -694,7 +771,14 @@ begin
     Exit;
   end;
   Q := ToPage(P);
-  Add(NewScenery(FKind,Q.X,Q.Y,DrawingScale));
+  S := DrawingScale;
+  if S>1e-6 then Add(NewScenery(FKind,Q.X,Q.Y,S))
+  else begin
+    // Split a tiny track scale so each saved transform remains invertible.
+    S := Sqrt(S);
+    Add(TJSONObject.Create(['kind','group','transform',TJSONArray.Create([S,0,0,S,Q.X,Q.Y]),
+      'items',TJSONArray.Create([NewScenery(FKind,0,0,S)])]));
+  end;
 end;
 
 procedure TSketchCanvas.Choose(Value: TTool);
@@ -767,7 +851,7 @@ begin
   for Layer:=0 to 1 do
     for I:=Items.Count-1 downto 0 do begin
       Obj := Items.Objects[I];
-      if (Obj.Get('behind',False)=(Layer=1)) and Matches(Obj,P,Tol) then Exit(Obj);
+      if (Obj.Get('behind',False)=(Layer=1)) and Matches(Obj,P,Tol,IdentityMatrix) then Exit(Obj);
     end;
   Result := nil;
 end;
@@ -979,17 +1063,20 @@ var M: TSBMatrix;
 begin
   inherited;
   FLast := Point(X,Y);
-  if FGesture=gsDraw then begin
-    if (Abs(X-FOrigin.X)+Abs(Y-FOrigin.Y)>2) then begin
-      FPoints.Add(Pair(ToPage(FLast)));
-      FinishShape;
-    end else FPoints.Clear;
-  end else if (FGesture in [gsMove,gsRotate,gsResize]) and (FLast<>FOrigin) then begin
-    M := DragMatrix;
-    Transform(M);
+  try
+    if FGesture=gsDraw then begin
+      if (Abs(X-FOrigin.X)+Abs(Y-FOrigin.Y)>2) then begin
+        FPoints.Add(Pair(ToPage(FLast)));
+        FinishShape;
+      end else FPoints.Clear;
+    end else if (FGesture in [gsMove,gsRotate,gsResize]) and (FLast<>FOrigin) then begin
+      M := DragMatrix;
+      Transform(M);
+    end;
+  finally
+    FGesture := gsNone;
+    Invalidate;
   end;
-  FGesture := gsNone;
-  Invalidate;
 end;
 
 procedure TSketchCanvas.DblClick;

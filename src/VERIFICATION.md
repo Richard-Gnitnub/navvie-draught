@@ -21,6 +21,13 @@ done
 
 The suites cover the scenery groups, canvas interactions, file validation and undo, Trackpad alignment, picture rendering, symbol placement and native window behaviour. The manifest covers the 23 editor inputs, including the example, host patch and guides. It excludes this page and the manifest itself.
 
+### Editing and rendering regressions
+
+- Selection must retain a four-pixel margin under stretching, shearing and nested transforms. A flat ellipse must only hit its segment.
+- Reject edits that exceed object, nesting, transform or picture limits before changing the drawing, selection, revision or either history stack. Five 12-megapixel pictures must still support Undo after a sixth import or a duplicate is refused.
+- Scenery must survive a save-format round trip at track scales from 1e-8 through 1e-6. Each individual transform must remain invertible.
+- Off-page shapes must stay invisible even when projected coordinates exceed the rasterizer’s fixed-point range. Fills and strokes crossing the viewport must retain their visible portions.
+
 ## Check the integration
 
 Continue from `src`. For the callback fixture alone, run the command below without an archive.
