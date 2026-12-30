@@ -16,6 +16,16 @@ Choose the level you need. Use Python 3.10+ with assertions enabled. Each comman
 - `tools/check-host` also checks a local 564g ZIP with unzip. Set `archive` to its absolute path or omit the argument to use the local configuration. The pinned digest must match. The patch applies to six temporary files. The combined run must match [all 16 expected results](../tools/results.txt), including the launch, drawing paths, pointer widths, quit guard and deliberate mutations.
 - `tools/check-all` requires the private maintainer setup and adds publication preflight and local application builds. The host fixture uses stand-ins. Exercise the [real application](host/README.md) separately.
 
+### Public verification from a clean clone
+
+Run `tools/check` without arguments. No host download, private register, IDE setup or local Git configuration is needed. Put the required tools on `PATH`. The status records skipped private and interactive checks as `NOT RUN`, missing prerequisites as `BLOCKED` and failed comparisons as `FAIL`. Both blocked and failed runs exit nonzero. The evidence log records the Git revision, working state and tool versions.
+
+The ten [public licence and copyright files](../tools/notices.txt) must match their independently reviewed names and hashes. This checks that the notices are intact. Distribution still requires a provenance review. Both synthetic safeguard tests must produce a pass result.
+
+To exercise rejection cases, run `python3 -B tools/test_public.py` with the same tools on `PATH`. It checks the committed `HEAD` in a disposable local clone, excluding uncommitted work. It tests missing prerequisites, absent or damaged notices, a changed input, an omitted result, an empty safeguard test and a damaged raster. Run it separately from the normal build. Never refresh an expectation from a candidate under test.
+
+### Export checks
+
 The reference exports are single A4 pages, 842 × 595 points for Willowbrook and 595 × 842 points for portrait. Willowbrook has 20 images and 20 soft masks. The 300 dpi PNGs measure 3508 × 2481 pixels and 2481 × 3508 pixels. The two PNGs and the Willowbrook PDF rendered with Poppler at 1130 pixels must match the [reviewed reference hashes](../tools/exports.txt). Investigate rendering differences before changing any reference.
 
 The suites cover the scenery groups, canvas interactions, file validation and undo, Trackpad alignment, picture rendering, symbol placement and native window behaviour. The manifest covers the 23 editor inputs, including the example, host patch and guides. It excludes this page and the manifest itself.

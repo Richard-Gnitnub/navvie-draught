@@ -45,6 +45,13 @@ pwd
 head=$(git rev-parse HEAD)
 git log -1 --format='%H %T %D'
 git status --porcelain=v1
+if [[ $mode == public ]]; then
+    echo 'NOT RUN host archive and patch' >>"$run/status"
+fi
+if [[ $mode != all ]]; then
+    echo 'NOT RUN private publication preflight and local application builds' >>"$run/status"
+fi
+echo 'NOT RUN real Templot 5 and interactive IDE checks' >>"$run/status"
 display=$(setting display)
 export PATH="${display:+$display:}$PATH"
 L=${L:-/usr/lib/lazarus/3.0}
@@ -54,16 +61,18 @@ done
 test -d "$L/components/aggpas/src"
 git --version
 python3 --version
+printf 'Lazarus '
 lazbuild --version
+printf 'Free Pascal '
 fpc -iV
 pdfinfo -v
+pdfimages -v
+pdftoppm -v
 if [[ $mode != public ]]; then
     command -v unzip
     archive=$(realpath -e "${1:-$(setting archive)}")
     test -f "$archive"
     sha256sum "$archive"
-else
-    echo 'NOT RUN host archive and patch' >>"$run/status"
 fi
 if [[ $mode == all ]]; then
     ide=$(setting ide)
@@ -76,11 +85,18 @@ if [[ $mode == all ]]; then
     test "$(realpath -e "$ide/active")" = "$root"
     test -z "$(git status --porcelain)"
     "$hook" --check "$head"
-else
-    echo 'NOT RUN private publication preflight and local application builds' >>"$run/status"
 fi
 
 result=FAIL
+step notices
+test "$(wc -l <"$tools/notices.txt")" = 10
+git ls-files -- COPYING licensing >"$run/notices"
+diff -u "$run/notices" <(cut -c67- "$tools/notices.txt")
+while IFS= read -r notice; do
+    test -f "$notice" && test ! -L "$notice" || exit 1
+done <"$run/notices"
+sha256sum --strict -c "$tools/notices.txt"
+
 step manifest
 test "$(wc -l <"$tools/results.txt")" = 16
 git -C src ls-files -- . ':!review/SHA256SUMS' ':!VERIFICATION.md' | sort >"$run/inputs"
@@ -88,6 +104,13 @@ test "$(wc -l <"$run/inputs")" = 23
 cut -c67- src/review/SHA256SUMS | sort >"$run/listed"
 diff -u "$run/inputs" "$run/listed"
 (cd src && sha256sum --strict -c review/SHA256SUMS)
+
+step safeguards
+for suite in worktree publication; do
+    python3 -B "tools/test_$suite.py" | tee "$run/$suite"
+    grep -q '^PASS ' "$run/$suite"
+done
+
 # Only reviewed inputs reach a fresh build. Never reuse local Lazarus objects.
 mkdir -p build
 scratch=$(mktemp -d "$root/build/verify-XXXXXXXX")
@@ -137,9 +160,6 @@ sha256sum paint/willowbrook.png portrait.png paint/plan.png >"$run/exports"
 diff -u "$tools/exports.txt" "$run/exports"
 cd "$root"
 unset GIT_CEILING_DIRECTORIES
-step safeguards
-python3 -B tools/test_worktree.py
-python3 -B tools/test_publication.py
 
 if [[ $mode == all ]]; then
     step applications
