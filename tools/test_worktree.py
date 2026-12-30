@@ -66,7 +66,18 @@ with tempfile.TemporaryDirectory() as tmp:
     (src / 'sbmodel.pas').write_text('dirty')
     run('status', success=False)
     git(repo, 'restore', 'src/sbmodel.pas')
+    pending = root / '.active-next'
+    pending.write_text('keep')
+    run('select', task, success=False)
+    assert pending.read_text() == 'keep'
+    pending.unlink()
+    pending.mkdir()
+    run('select', task, success=False)
+    assert pending.is_dir() and 'main' in run('status')
+    pending.rmdir()
+    pending.symlink_to(root / 'removed-task')
     run('select', task)
+    assert not pending.is_symlink() and (root / 'active').resolve() == task
     config = tools / 'navvie.json'
     config.write_text(json.dumps(dict(cfg, host={})))
     run('status', success=False)
@@ -101,6 +112,11 @@ with tempfile.TemporaryDirectory() as tmp:
     run('build', project, success=False)
     assert not binary.exists() and not receipt.exists()
     config.write_text(json.dumps(cfg))
+    builder.write_text('#!/bin/sh\nset -e\ncp Sketchboard/sbmodel.pas Sketchboard/build/sketchboard\n'
+                       'echo changed > active/src/sbmodel.pas\n')
+    run('build', project, success=False)
+    assert (task / 'src/sbmodel.pas').read_text() == 'changed\n'
+    assert not binary.exists() and not receipt.exists()
     builder.write_text('#!/bin/sh\ntouch Sketchboard/build/sketchboard\nexit 1\n')
     run('build', project, success=False)
     assert not binary.exists()

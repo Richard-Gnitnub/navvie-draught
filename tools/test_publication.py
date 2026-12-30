@@ -27,9 +27,9 @@ with tempfile.TemporaryDirectory() as tmp:
     server = root / 'server'
     client.mkdir()
 
-    def git(*args, reject=False):
+    def git(*args, reject=False, stdin=None):
         p = subprocess.run(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
-                            '-C', client, *args], capture_output=True, text=True)
+                            '-C', client, *args], input=stdin, capture_output=True, text=True)
         if reject:
             assert p.returncode and 'Publication refused' in p.stderr, (args, p.stderr)
         else:
@@ -47,7 +47,7 @@ with tempfile.TemporaryDirectory() as tmp:
     rows = [f'item{i}.pas,,,,,,{digest(str(i).encode())}\n' for i in range(247)]
     register.write_text('Path inside RESTRICTED,,,,,,SHA-256\n' + ''.join(rows))
     policy = hooks / 'publication.json'
-    paths = ['good.pas', 'item1.pas', 'Restricted/file.pas', 'asset.zip', 'link', 'source.pas']
+    paths = ['good.pas', 'src/unit.pas', 'item1.pas', 'Restricted/file.pas', 'asset.zip', 'link', 'source.pas']
     config = dict(remote=str(server), register=str(register), sha256=digest(register.read_bytes()),
                   files=dict.fromkeys(paths, '100644'))
     policy.write_text(json.dumps(config))
@@ -63,6 +63,7 @@ with tempfile.TemporaryDirectory() as tmp:
         git('commit', '-m', 'fixture')
 
     commit('good.pas', b'program sample;')
+    commit('src/unit.pas', b'unit sample;')
     git('push', 'origin', 'main')
     git('tag', '-a', 'safe', '-m', 'public')
     git('push', 'origin', 'safe')
@@ -72,6 +73,15 @@ with tempfile.TemporaryDirectory() as tmp:
         return git('-C', server, 'show-ref'), sorted((server / 'objects').rglob('*'))
 
     before = receiver()
+    # Git's index cannot stage an empty directory, but a tree object can contain one.
+    empty = git('mktree', stdin='')
+    approved = git('ls-tree', 'HEAD', 'good.pas')
+    for directory in ['RESTRICTED', 'src']:
+        tree = git('mktree', stdin=f'{approved}\n040000 tree {empty}\t{directory}\n')
+        candidate = git('commit-tree', tree, '-p', 'HEAD', '-m', 'fixture')
+        git('push', 'origin', f'{candidate}:refs/heads/empty', reject=True)
+        assert receiver() == before
+
     for ref in ['heads/RESTRICTED', 'tags/gh' + 'p_' + 'x' * 36]:
         git('push', 'origin', 'HEAD:refs/' + ref, reject=True)
     for i, (name, data) in enumerate([

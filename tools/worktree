@@ -124,10 +124,12 @@ def main(args):
             path = Path(args[1]).resolve(strict=True)
             identity, _, _ = inspect(path, configuration())
             require(ACTIVE.is_symlink() or not ACTIVE.exists(), 'Unexpected active folder')
+            new = IDE / '.active-next'
+            if new.is_symlink():
+                new.unlink()
+            new.symlink_to(path, target_is_directory=True)
             for project in TARGETS:
                 invalidate(project)
-            new = IDE / '.active-next'
-            new.symlink_to(path, target_is_directory=True)
             new.replace(ACTIVE)
             STATE.write_text(json.dumps(identity))
         elif args[:1] == ['build']:

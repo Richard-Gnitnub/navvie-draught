@@ -84,24 +84,29 @@ def main(args):
         return
     # Never subtract local tracking refs. A clean tip can hide an earlier addition.
     commits = git('rev-list', *tips).decode().splitlines()
+    empty_tree = git('hash-object', '-t', 'tree', os.devnull).decode().strip()
     for commit in commits:
         screen(git('cat-file', 'commit', commit), commit)
-        for entry in git('ls-tree', '--full-tree', '-rz', commit).split(b'\0')[:-1]:
+        for entry in git('ls-tree', '--full-tree', '-rtz', commit).split(b'\0')[:-1]:
             meta, path = entry.decode().split('\t', 1)
-            mode, kind, blob = meta.split()
+            mode, kind, object_id = meta.split()
+            if kind == 'tree':
+                # Each nonempty directory is checked through its descendant paths.
+                require(object_id != empty_tree, f'Empty directory in {commit}')
+                continue
             source = Path(path)
             require(kind == 'blob' and mode in ('100644', '100755') and
                     config['files'].get(path) == mode and source.suffix in SUFFIXES and
                     folder not in path.casefold() and source.name.casefold() not in names,
                     f'Unapproved path or mode in {commit}')
-            if blob in seen:
+            if object_id in seen:
                 continue
-            data = git('cat-file', 'blob', blob)
+            data = git('cat-file', 'blob', object_id)
             require(sha256(data).hexdigest() not in hashes, f'Restricted file in {commit}')
             require(not data.startswith((b'MZ', b'%PDF', b'GIF8', b'PK', b'\x7fELF',
                                          b'version https://git-lfs.github.com/')), f'Non-source file in {commit}')
             screen(data, path)
-            seen.add(blob)
+            seen.add(object_id)
     print(f'PASS publication: {len(commits)} commits, {len(seen)} source blobs, 247 register entries')
 
 

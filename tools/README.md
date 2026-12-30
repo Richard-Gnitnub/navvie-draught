@@ -13,7 +13,9 @@ Use the installed adapter in the private IDE workspace. Both run configurations 
 
 Pass a registered public worktree root. Stop both applications before switching. Reload files from disk in PyCharm and reopen source tabs through the target folders. Check the reported path, branch, commit and dirty state before editing. Edit only in a dedicated task worktree. Explicitly selecting the clean main checkout at local `origin/main` is for comparison builds only. Fetch first to update the tracking ref.
 
-A missing tree, changed branch, foreign clone, stale source link, patch drift or changed pinned host input stops the build. Select another tree explicitly before retiring one. Both targets rebuild from source. A failed build discards the executable. Each successful build writes a local receipt named after its project with the selected revision, hashes of the shared inputs and the binary hash.
+After an interrupted switch, repeat selection. The selector replaces a leftover temporary link under lock and refuses a real file or directory at that path.
+
+A missing tree, changed branch, foreign clone, stale source link, patch drift or changed pinned host input stops the build. Select another tree explicitly before retiring one. Both targets rebuild from source. The selector discards the executable and receipt if the build fails or the checked inputs differ after compilation. Each successful build writes a local receipt named after its project with the selected revision, hashes of the shared inputs and the binary hash.
 
 ### Configure an existing development workspace
 
@@ -43,7 +45,7 @@ test ! -e "$common/hooks/pre-push" && install -m 700 tools/check-publication "$c
 "$common/hooks/pre-push" --check HEAD
 ```
 
-The preflight reads committed objects. The hook checks every proposed branch and tag, including intermediate commits and annotated tag messages. It rejects unapproved paths, modes, binary and archive signatures, invalid text, private markers and registered files even when renamed. Deletion sends no new objects. Missing or altered register data blocks publication. Review changed paths, history, attribution, licences, example data and the staged diff separately. Recheck the installed copies and policy after changes.
+The preflight reads committed objects. The hook checks every proposed branch and tag, including intermediate commits and annotated tag messages. It rejects empty subdirectories, unapproved paths and modes, binary and archive signatures, invalid text, private markers and registered files even when renamed. Deletion sends no new objects. Missing or altered register data blocks publication. Review changed paths, history, attribution, licences, example data and the staged diff separately. Recheck the installed copies and policy after changes.
 
 Local hooks can be bypassed or absent in another clone. Digest checks cannot identify arbitrary edits or excerpts. Never send historical sources, archives or derivatives to any hosted service. Neither this check nor a working build clears a combined executable for distribution.
 
