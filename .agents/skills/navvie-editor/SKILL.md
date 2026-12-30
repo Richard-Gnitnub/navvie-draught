@@ -9,7 +9,7 @@ Start with the affected behaviour. Read only the linked sections and source need
 
 ## Match the change to its checks
 
-Units are in `src/`. Suite names below refer to `src/tests/<name>_checks.lpr`. Use them to locate regression cases. Run the full [public checks](../../../src/VERIFICATION.md#public-verification-from-a-clean-clone) with `tools/check` from the repository root before and after changes.
+Units are in `src/`. Each suite below maps to `src/tests/<name>_checks.lpr`. For editor changes, use the full [public checks](../../../src/VERIFICATION.md#public-verification-from-a-clean-clone).
 
 | Change | What to preserve | Relevant suites |
 | --- | --- | --- |
