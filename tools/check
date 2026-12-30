@@ -55,8 +55,8 @@ echo 'NOT RUN real Templot 5 and interactive IDE checks' >>"$run/status"
 display=$(setting display)
 export PATH="${display:+$display:}$PATH"
 L=${L:-/usr/lib/lazarus/3.0}
-for program in git sha256sum python3 fpc lazbuild xvfb-run xauth Xvfb pdfinfo pdfimages pdftoppm; do
-    command -v "$program"
+for program in git sha256sum tar python3 fpc lazbuild xvfb-run xauth Xvfb pdfinfo pdfimages pdftoppm; do
+    command -v "$program" || { echo "Missing prerequisite $program" >&2; exit 2; }
 done
 test -d "$L/components/aggpas/src"
 git --version
@@ -105,13 +105,18 @@ cut -c67- src/review/SHA256SUMS | sort >"$run/listed"
 diff -u "$run/inputs" "$run/listed"
 (cd src && sha256sum --strict -c review/SHA256SUMS)
 
-step safeguards
-for suite in worktree publication; do
+check_safeguard() {
+    local suite=$1 expected=$2
     python3 -B "tools/test_$suite.py" | tee "$run/$suite"
-    grep -q '^PASS ' "$run/$suite"
-done
+    diff -u - "$run/$suite" <<<"$expected"
+}
+
+step safeguards
+check_safeguard worktree 'PASS explicit selection, dirty task, clean main, both targets, patch drift and removal'
+check_safeguard publication 'PASS local push, tags, deletion, policy, restricted content, history and untouched receiver'
 
 # Only reviewed inputs reach a fresh build. Never reuse local Lazarus objects.
+step staging
 mkdir -p build
 scratch=$(mktemp -d "$root/build/verify-XXXXXXXX")
 (cd src && tar cf - -T "$run/inputs") | tar xf - -C "$scratch"

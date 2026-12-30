@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(['git', 'clone', '-q', '--no-local', '--single-branch', '--no-tags',
                     '--depth=1', source, repo], env=env, check=True)
 
-    def reject(case, status, **options):
+    def reject(case, status, *, log_line=None, **options):
         run = subprocess.run(['tools/check'], cwd=repo, env={**env, **options},
                              capture_output=True, text=True)
         if run.returncode == 0 or status not in run.stdout.splitlines():
@@ -28,6 +28,8 @@ with tempfile.TemporaryDirectory() as tmp:
                          'NOT RUN private publication preflight and local application builds'):
             if expected not in record:
                 raise AssertionError((case, expected, record))
+        if log_line and log_line not in (evidence / 'log').read_text().splitlines():
+            raise AssertionError((case, 'missing diagnostic', log_line))
         print('PASS rejected', case)
         return evidence
 
@@ -42,12 +44,30 @@ with tempfile.TemporaryDirectory() as tmp:
         file.write_bytes(original)
 
     reject('missing Lazarus source', 'BLOCKED prerequisites', L=str(repo / 'absent'))
+
+    # Supply the bootstrap tools and other prerequisites without touching the system PATH.
+    without_tar = Path(tmp) / 'without-tar'
+    without_tar.mkdir()
+    for program in ('bash dirname git realpath mkdir mktemp tee tail date sha256sum python3 '
+                    'fpc lazbuild xvfb-run xauth Xvfb pdfinfo pdfimages pdftoppm').split():
+        (without_tar / program).symlink_to(shutil.which(program))
+    reject('missing tar', 'BLOCKED prerequisites', log_line='Missing prerequisite tar',
+           PATH=str(without_tar))
+
+    with tempfile.TemporaryDirectory(dir=tmp) as broken:
+        tar = Path(broken) / 'tar'
+        tar.write_text('#!/bin/sh\necho "Synthetic tar failure" >&2\nexit 1\n')
+        tar.chmod(0o700)
+        reject('failed extraction', 'FAIL staging', log_line='Synthetic tar failure',
+               PATH=broken + os.pathsep + env['PATH'])
+
     damage('licensing/AggPas.txt', None, 'FAIL notices')
     damage('licensing/README.md', b'Incomplete notices', 'FAIL notices')
     damage('src/sbmodel.pas', b'changed input', 'FAIL manifest')
     results = (repo / 'tools/results.txt').read_bytes()
     damage('tools/results.txt', results.split(b'\n', 1)[1], 'FAIL manifest')
     damage('tools/test_worktree.py', b'', 'FAIL safeguards')
+    damage('tools/test_publication.py', (repo / 'tools/test_worktree.py').read_bytes(), 'FAIL safeguards')
 
     # Corrupt the real rasteriser output after rendering. Leave the reference untouched.
     renderer = Path(tmp) / 'pdftoppm'

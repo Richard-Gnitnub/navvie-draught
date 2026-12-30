@@ -18,11 +18,11 @@ Choose the level you need. Use Python 3.10+ with assertions enabled. Each comman
 
 ### Public verification from a clean clone
 
-Run `tools/check` without arguments. No host download, private register, IDE setup or local Git configuration is needed. Put the required tools on `PATH`. The status records skipped private and interactive checks as `NOT RUN`, missing prerequisites as `BLOCKED` and failed comparisons as `FAIL`. Both blocked and failed runs exit nonzero. The evidence log records the Git revision, working state and tool versions.
+Run `tools/check` without arguments. No host download, private register, IDE setup or local Git configuration is needed. Put the required tools, including `tar`, on `PATH`. The status records skipped private and interactive checks as `NOT RUN`, missing prerequisites as `BLOCKED` and failed comparisons as `FAIL`. A missing `tar` stops the run at `BLOCKED prerequisites`. Failure to unpack the reviewed inputs reports `FAIL staging`. Both blocked and failed runs exit nonzero. The evidence log records the Git revision, working state and tool versions.
 
-The ten [public licence and copyright files](../tools/notices.txt) must match their independently reviewed names and hashes. This checks that the notices are intact. Distribution still requires a provenance review. Both synthetic safeguard tests must produce a pass result.
+The ten [public licence and copyright files](../tools/notices.txt) must match their independently reviewed names and hashes. This checks that the notices are intact. Distribution still requires a provenance review. The worktree and publication tests must each emit their own exact reviewed result. An empty result or a duplicate of the other suite's result causes `FAIL safeguards`.
 
-To exercise rejection cases, run `python3 -B tools/test_public.py` with the same tools on `PATH`. It checks the committed `HEAD` in a disposable local clone, excluding uncommitted work. It tests missing prerequisites, absent or damaged notices, a changed input, an omitted result, an empty safeguard test and a damaged raster. Run it separately from the normal build. Never refresh an expectation from a candidate under test.
+To exercise rejection cases, run `python3 -B tools/test_public.py` with the same tools on `PATH`. It checks the committed `HEAD` in a disposable local clone, excluding uncommitted work. It tests missing prerequisites, failed extraction, absent or damaged notices, a changed input, an omitted result, empty and duplicated safeguard tests and a damaged raster. Run it separately from the normal build. Never refresh an expectation from a candidate under test.
 
 ### Export checks
 
