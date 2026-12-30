@@ -1,0 +1,64 @@
+# Local development and publication
+
+The Pascal programs build independently of PyCharm. The optional tools here use Bash, Python 3.10+ and Git on Linux. Start with [the editor checks](../src/VERIFICATION.md). Keep proprietary inputs, host trees, private inventories, build tools, personal settings and evidence outside the public checkout.
+
+## Choose a source tree
+
+Use the installed adapter in the private IDE workspace. Both run configurations share a single selection.
+
+```sh
+"$ide/tools/worktree" select "$task"
+"$ide/tools/worktree" status
+```
+
+Pass a registered public worktree root. Stop both applications before switching. Reload files from disk in PyCharm and reopen source tabs through the target folders. Check the reported path, branch, commit and dirty state before editing. Edit only in a dedicated task worktree. Explicitly selecting the clean main checkout at local `origin/main` is for comparison builds only. Fetch first to update the tracking ref.
+
+After an interrupted switch, repeat selection. The selector replaces a leftover temporary link under lock and refuses a real file or directory at that path.
+
+A missing tree, changed branch, foreign clone, stale source link, patch drift or changed pinned host input stops the build. Select another tree explicitly before retiring one. Both targets rebuild from source. The selector discards the executable and receipt if the build fails or the checked inputs differ after compilation. Each successful build writes a local receipt named after its project with the selected revision, hashes of the shared inputs and the binary hash.
+
+### Configure an existing development workspace
+
+Use a separate [patched 564g host](../src/host/README.md) in `$ide/Templot5` and a debug copy of the editor project in `$ide/Sketchboard`. Retain debug symbols and use distinct outputs. Keep the existing machine-specific Lazarus builder as `$ide/tools/lazbuild.local`. It must accept `--build-all`, return nonzero on error and write the paths in `TARGETS` in [worktree](worktree). Install that script as `$ide/tools/worktree` with execute permission. Configure the plugin's lazbuild wrapper to forward project builds to `"$ide/tools/worktree" build "$@"` and version queries to Lazarus.
+
+1. Prepare a private `$ide/tools/navvie.json` with `repository` set to the absolute public main checkout, `remote` to its exact origin URL and `patch` to the reviewed SHA-256 of `src/host/564g.patch`. Set `host` to a map of filenames to reviewed SHA-256 digests for the patched pad unit and form, grid unit, math unit, control room and local debug LPI. Verify against the pinned archive and patch before accepting any change.
+2. In both target folders, link each of the five shared Pascal units to the absolute `$ide/active/src/<filename>` path. Link Sketchboard's `sketchboard.lpr` and `examples` the same way. Link Templot's `open_sketchboard.inc` to `$ide/active/src/host/open_sketchboard.inc`. Leave `active` to the selector. Only map that public root to Git in the IDE.
+3. Select the task. In the saved **Sketchboard** and **Templot 5** configurations, use **Run**, then **Debug** with breakpoints at `sketchboard.lpr` line 10 and `OpenTemplot2024.lpr` line 184 respectively. Set breakpoints through the target folders. Step over with F8 and resume with F9. The reference host uses the local Wine and GDB bridge. Confirm the selection after restarting PyCharm.
+4. On the Trackpad choose **Sketchboard**, place scenery and choose **Back to Trackpad**. Verify the artwork returns beside the same rails. Reopen and check the objects are editable. Keep these interactive checks separate from automated results.
+
+## Guard the public repository
+
+This is a maintainer control. Use the independent private register and a reviewed path inventory. Never generate the allowlist from the candidate being pushed. In the common Git directory, create a private `hooks/publication.json` with these fields.
+
+| Key | Required value |
+| --- | --- |
+| `remote` | Exact approved push URL of origin |
+| `files` | Object mapping every approved historical and current public path to its Git mode string, `100644` or `100755` |
+| `register` | Absolute path to the local audit CSV with the restricted folder in its first heading, relative file paths in column 1 and SHA-256 in column 7 |
+| `sha256` | Independently recorded SHA-256 of the complete 247-row CSV |
+
+Review existing hooks and any `core.hooksPath` override first. If the default hook location is unused, install the reviewed copy once for all linked worktrees.
+
+```sh
+common=$(git rev-parse --path-format=absolute --git-common-dir)
+test ! -e "$common/hooks/pre-push" && install -m 700 tools/check-publication "$common/hooks/pre-push"
+"$common/hooks/pre-push" --check HEAD
+```
+
+The preflight reads committed objects. The hook checks every proposed branch and tag, including intermediate commits and annotated tag messages. It rejects empty subdirectories, unapproved paths and modes, binary and archive signatures, invalid text, private markers and registered files even when renamed. Deletion sends no new objects. Missing or altered register data blocks publication. Review changed paths, history, attribution, licences, example data and the staged diff separately. Recheck the installed copies and policy after changes.
+
+Local hooks can be bypassed or absent in another clone. Digest checks cannot identify arbitrary edits or excerpts. Never send historical sources, archives or derivatives to any hosted service. Neither this check nor a working build clears a combined executable for distribution.
+
+## Full local verification
+
+Set the following with `git config --local navvie.<key> <absolute-path>` in the public repository. These values stay in local Git configuration.
+
+| Key | Purpose |
+| --- | --- |
+| `display` | Optional directory with Xvfb and xvfb-run if they are outside PATH |
+| `archive` | Reviewed 564g ZIP for host checks |
+| `evidence` | Private directory outside disposable checkouts. Defaults to the common Git directory's verification folder |
+| `ide` | Workspace above, including the Win64 Lazarus 4.2 units under `tools/lazarus-lazarus_4_2` |
+| `cross` | Local x86-64 Windows Free Pascal cross-compiler |
+
+Run `tools/check-all` from the clean, selected, committed worktree. It requires matching installed copies of the guard and selector, validates publication, runs the editor, both host fixtures and export checks, exercises the two local builders and builds standalone Win64 Sketchboard. Check the printed evidence directory for status, tool versions, Git identity, input hashes, results and build receipts. A nonzero exit means a prerequisite or check failed. Builds remain in ignored local folders. Retain the external evidence when retiring a worktree.

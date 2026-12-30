@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -euo pipefail
+umask 077
+export LC_ALL=C.UTF-8 GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1
+unset WAYLAND_DISPLAY SESSION_MANAGER DBUS_SESSION_BUS_ADDRESS PYTHONOPTIMIZE
+root=$(cd "$(dirname "$0")/.." && pwd -P)
+cd "$root"
+tools=$root/tools
+mode=public
+case ${1:-} in
+    --host|--all) mode=${1#--}; shift ;;
+esac
+if (( $# > 1 )) || [[ $mode == public && $# != 0 ]]; then
+    echo 'Usage: tools/check or tools/check-{host,all} [564g.zip]' >&2
+    exit 2
+fi
+
+setting() { git config --local --get "navvie.$1" || true; }
+common=$(git rev-parse --path-format=absolute --git-common-dir)
+evidence=$(setting evidence)
+evidence=$(realpath -m "${evidence:-$common/verification}")
+if [[ $evidence != "$common/"* ]]; then
+    while IFS= read -r -d '' field; do
+        if [[ $field == 'worktree '* && "$evidence/" == "${field#worktree }/"* ]]; then
+            echo 'Choose an evidence directory outside the public worktrees' >&2
+            exit 2
+        fi
+    done < <(git worktree list --porcelain -z)
+fi
+mkdir -p "$evidence"
+run=$(mktemp -d "$evidence/$mode-XXXXXXXX")
+echo "Evidence: $run"
+phase=prerequisites
+result=BLOCKED
+finish() {
+    echo "$result $phase" | tee -a "$run/status" >&3
+    if [[ $result != PASS ]]; then tail -15 "$run/log" >&3; fi
+}
+trap finish EXIT
+exec 3>&1 >"$run/log" 2>&1
+step() { phase=$1; echo "Running $phase" | tee -a "$run/status" >&3; }
+date -u
+pwd
+head=$(git rev-parse HEAD)
+git log -1 --format='%H %T %D'
+git status --porcelain=v1
+display=$(setting display)
+export PATH="${display:+$display:}$PATH"
+L=${L:-/usr/lib/lazarus/3.0}
+for program in git sha256sum python3 fpc lazbuild xvfb-run xauth Xvfb pdfinfo pdfimages pdftoppm; do
+    command -v "$program"
+done
+test -d "$L/components/aggpas/src"
+git --version
+python3 --version
+lazbuild --version
+fpc -iV
+pdfinfo -v
+if [[ $mode != public ]]; then
+    command -v unzip
+    archive=$(realpath -e "${1:-$(setting archive)}")
+    test -f "$archive"
+    sha256sum "$archive"
+else
+    echo 'NOT RUN host archive and patch' >>"$run/status"
+fi
+if [[ $mode == all ]]; then
+    ide=$(setting ide)
+    cross=$(setting cross)
+    hook=$(git rev-parse --path-format=absolute --git-path hooks/pre-push)
+    test -x "$hook" && test -x "$cross" || exit 2
+    cmp "$hook" "$tools/check-publication"
+    cmp "$ide/tools/worktree" "$tools/worktree"
+    "$ide/tools/worktree" status
+    test "$(realpath -e "$ide/active")" = "$root"
+    test -z "$(git status --porcelain)"
+    "$hook" --check "$head"
+else
+    echo 'NOT RUN private publication preflight and local application builds' >>"$run/status"
+fi
+
+result=FAIL
+step manifest
+test "$(wc -l <"$tools/results.txt")" = 16
+git -C src ls-files -- . ':!review/SHA256SUMS' ':!VERIFICATION.md' | sort >"$run/inputs"
+test "$(wc -l <"$run/inputs")" = 23
+cut -c67- src/review/SHA256SUMS | sort >"$run/listed"
+diff -u "$run/inputs" "$run/listed"
+(cd src && sha256sum --strict -c review/SHA256SUMS)
+# Only reviewed inputs reach a fresh build. Never reuse local Lazarus objects.
+mkdir -p build
+scratch=$(mktemp -d "$root/build/verify-XXXXXXXX")
+(cd src && tar cf - -T "$run/inputs") | tar xf - -C "$scratch"
+cp src/review/SHA256SUMS "$run/"
+cd "$scratch"
+sha256sum -c "$run/SHA256SUMS"
+export GIT_CEILING_DIRECTORIES="$scratch"
+mkdir -p build/checks
+step editor
+lazbuild --pcp="$PWD/build/pcp" --lazarusdir="$L" --no-write-project --widgetset=gtk2 sketchboard.lpi
+test -x build/sketchboard
+for suite in assets canvas model overlay paint placement window; do
+    fpc -B -gl -gh -Criot -Sa -Fu. -Fu"$L"/lcl/units/x86_64-linux{,/gtk2} \
+        -Fu"$L/components/lazutils/lib/x86_64-linux" -Fu"$L/packager/units/x86_64-linux" \
+        -Fu"$L/components/aggpas/src" -FUbuild/checks -FEbuild/checks "tests/${suite}_checks.lpr"
+    HEAPTRC='haltonnotreleased skipifnoleaks' xvfb-run -a -s '-screen 0 1600x1000x24' \
+        "build/checks/${suite}_checks" | tee -a "$run/editor"
+done
+grep '^PASS' "$run/editor" >"$run/results"
+diff -u <(head -9 "$tools/results.txt") "$run/results"
+step callbacks
+export SB_LCL=1 LAZARUS_DIR="$L"
+xvfb-run -a host/check.sh | tee "$run/callbacks"
+grep '^PASS' "$run/callbacks" >"$run/no-host"
+diff -u <(tail -5 "$tools/results.txt") "$run/no-host"
+if [[ $mode != public ]]; then
+    step 564g
+    xvfb-run -a host/check.sh "$archive" | tee "$run/host"
+    grep '^PASS' "$run/host" >>"$run/results"
+    diff -u "$tools/results.txt" "$run/results"
+fi
+
+step exports
+cd build
+pdfinfo paint/willowbrook.pdf >"$run/landscape"
+pdfinfo portrait.pdf >"$run/portrait"
+for page in landscape portrait; do grep -Ex 'Pages: +1' "$run/$page"; done
+grep -E '^Page size: +842 x 595 pts' "$run/landscape"
+grep -E '^Page size: +595 x 842 pts' "$run/portrait"
+pdfimages -list paint/willowbrook.pdf >"$run/images"
+for kind in image smask; do
+    awk -v kind="$kind" '$3==kind{n++}END{exit n!=20}' "$run/images"
+done
+pdftoppm -singlefile -scale-to 1130 -png paint/willowbrook.pdf paint/plan
+sha256sum paint/willowbrook.png portrait.png paint/plan.png >"$run/exports"
+diff -u "$tools/exports.txt" "$run/exports"
+cd "$root"
+unset GIT_CEILING_DIRECTORIES
+step safeguards
+python3 -B tools/test_worktree.py
+python3 -B tools/test_publication.py
+
+if [[ $mode == all ]]; then
+    step applications
+    for project in Sketchboard/sketchboard.lpi Templot5/OpenTemplot2026_564.lpi; do
+        test "$(realpath -e "$ide/active")" = "$root"
+        "$ide/tools/worktree" build "$ide/$project"
+        test "$(realpath -e "$ide/active")" = "$root"
+        cp "$ide/tools/${project##*/}.json" "$run/"
+    done
+    step Win64
+    win="$ide/tools/lazarus-lazarus_4_2"
+    arch=x86_64-win64
+    mkdir "$scratch/build/win64"
+    (cd "$scratch" && "$cross" -MObjFPC -Twin64 -Px86_64 -Scghi -Cirot -dLCL -dLCLwin32 \
+        -Fu"$win/components/aggpas/src" -Fu"$win/lcl/units/$arch/win32" -Fu"$win/lcl/units/$arch" \
+        -Fu"$win/components/lazutils/lib/$arch" -Fu"$win/packager/units/$arch" \
+        -FUbuild/win64 -FEbuild/win64 sketchboard.lpr)
+    for binary in "$scratch/build/win64/sketchboard.exe" "$ide/Templot5/TEMPLOT5_OUTPUT/templot_5.exe"; do
+        file "$binary" | grep 'PE32+.*x86-64'
+        sha256sum "$binary" >>"$run/win64"
+    done
+    test -z "$(git status --porcelain)"
+fi
+test "$head" = "$(git rev-parse HEAD)"
+(cd src && sha256sum --quiet -c "$run/SHA256SUMS")
+phase=$mode
+result=PASS

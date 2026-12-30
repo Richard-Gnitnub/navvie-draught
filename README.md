@@ -24,6 +24,6 @@ Choose **Sketchboard** on the Trackpad to capture the current track. Draw a plat
 
 ## Checks and distribution
 
-Run the [seven editor suites and host checks](src/VERIFICATION.md). The editor and callback tests run without the host source. Verifying the patch itself needs the exact 564g archive.
+Run [the seven editor suites and host checks](src/VERIFICATION.md) with `tools/check`. See [local development and publication](tools/README.md) for PyCharm, the worktree selector and pre-push checks. The editor and callback tests run without the host source. Verifying the patch itself needs the exact 564g archive.
 
 This repository contains development source under [GPL-3.0-or-later](COPYING). See the [licensing notes](licensing/README.md) and [third-party notices](src/THIRD-PARTY.md). The host, external libraries and compiled applications are separate. The combined executable still needs its own distribution review.
