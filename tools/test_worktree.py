@@ -66,6 +66,14 @@ with tempfile.TemporaryDirectory() as tmp:
     (src / 'sbmodel.pas').write_text('dirty')
     run('status', success=False)
     git(repo, 'restore', 'src/sbmodel.pas')
+
+    binary = root / 'Sketchboard/build/sketchboard'
+    receipt = tools / 'sketchboard.lpi.json'
+    outputs = [binary, receipt, root / 'Templot5/TEMPLOT5_OUTPUT/templot_5.exe',
+               tools / 'OpenTemplot2026_564.lpi.json']
+    for output in outputs:
+        output.parent.mkdir(exist_ok=True)
+        output.write_text('previous build')
     pending = root / '.active-next'
     pending.write_text('keep')
     run('select', task, success=False)
@@ -74,10 +82,13 @@ with tempfile.TemporaryDirectory() as tmp:
     pending.mkdir()
     run('select', task, success=False)
     assert pending.is_dir() and 'main' in run('status')
+    assert all(output.read_text() == 'previous build' for output in outputs)
     pending.rmdir()
     pending.symlink_to(root / 'removed-task')
     run('select', task)
     assert not pending.is_symlink() and (root / 'active').resolve() == task
+    assert all(not output.exists() for output in outputs)
+
     config = tools / 'navvie.json'
     config.write_text(json.dumps(dict(cfg, host={})))
     run('status', success=False)
@@ -95,8 +106,6 @@ with tempfile.TemporaryDirectory() as tmp:
     run('select', task)
     project = root / 'Sketchboard/sketchboard.lpi'
     project.touch()
-    binary = root / 'Sketchboard/build/sketchboard'
-    binary.parent.mkdir()
     binary.write_text('stale executable')
     builder = tools / 'lazbuild.local'
     builder.write_text('#!/bin/sh\nexit 0\n')
@@ -106,7 +115,6 @@ with tempfile.TemporaryDirectory() as tmp:
     builder.write_text('#!/bin/sh\ntest "$1" = --build-all || exit 1\ncp Sketchboard/sbmodel.pas Sketchboard/build/sketchboard\n')
     run('build', project)
     assert binary.read_text() == 'edited'
-    receipt = tools / 'sketchboard.lpi.json'
     assert json.loads(receipt.read_text())['executable'] == hashlib.sha256(b'edited').hexdigest()
     config.unlink()
     run('build', project, success=False)
