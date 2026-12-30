@@ -5,7 +5,9 @@ description: Use for Open Sketchboard changes to drawing objects, canvas gesture
 
 # Open Sketchboard editor
 
-Start with the affected behaviour. Read only the linked sections and source needed for that change. Leave Templot setup out of editor work.
+Start with the affected behaviour. Read only the linked sections and source needed for that change. Skip Templot setup for editor-only changes.
+
+If a change affects Trackpad projection or other host behaviour, also [test the round trip](../../../src/host/README.md#try-the-round-trip) in the Templot 5 development host. Public checks use simulated callbacks.
 
 ## Match the change to its checks
 
