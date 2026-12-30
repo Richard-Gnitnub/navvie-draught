@@ -36,16 +36,31 @@ This is a maintainer control. Use the independent private register and a reviewe
 | `files` | Object mapping every approved historical and current public path to its Git mode string, `100644` or `100755` |
 | `register` | Absolute path to the local audit CSV with the restricted folder in its first heading, relative file paths in column 1 and SHA-256 in column 7 |
 | `sha256` | Independently recorded SHA-256 of the complete 247-row CSV |
+| `guard_sha256` | SHA-256 of the independently reviewed publication guard |
 
-Review existing hooks and any `core.hooksPath` override first. If the default hook location is unused, install the reviewed copy once for all linked worktrees.
+The sole YAML exception is `.github/workflows/public-checks.yml` at mode `100644`. Its exact path and mode must also appear in the reviewed private inventory. Keep all other workflows and YAML out. Review each change to the workflow itself, including its permissions and inputs.
+
+Before the first workflow push, review the guard independently and exercise it against the synthetic offline receiver with `python3 -B tools/test_publication.py`. Inspect any existing hook and `core.hooksPath` override. Back up the trusted hook and policy privately before an upgrade. Install the reviewed copy in the active hook location, preserve executable permission and verify its digest. Do not replace an unrelated hook.
+
+Pin the reviewed policy file's SHA-256 separately in local Git configuration. For a first installation in an unused default hook location, use the following from the reviewed checkout with `$policy_sha256` set to that independently recorded digest.
 
 ```sh
+set -eu
 common=$(git rev-parse --path-format=absolute --git-common-dir)
-test ! -e "$common/hooks/pre-push" && install -m 700 tools/check-publication "$common/hooks/pre-push"
-"$common/hooks/pre-push" --check HEAD
+hook=$(git rev-parse --path-format=absolute --git-path hooks/pre-push)
+test "$hook" = "$common/hooks/pre-push"
+test ! -e "$hook"
+test ! -L "$hook"
+install -m 700 tools/check-publication "$hook"
+git config --local navvie.publicationSHA256 "$policy_sha256"
+tools/check-publication --check HEAD
 ```
 
-The preflight reads committed objects. The hook checks every proposed branch and tag, including intermediate commits and annotated tag messages. It rejects empty subdirectories, unapproved paths and modes, binary and archive signatures, invalid text, private markers and registered files even when renamed. Deletion sends no new objects. Missing or altered register data blocks publication. Review changed paths, history, attribution, licences, example data and the staged diff separately. Recheck the installed copies and policy after changes.
+After an upgrade or policy change, review the new digests before updating the pin. Run `tools/check-publication --check` with the exact intended revision from the reviewed worktree before every push. Stop on a missing, inactive or mismatched hook, a changed policy or any failed check. A missing hook cannot stop Git by itself. Never bypass the guard.
+
+The preflight reads committed objects. The hook checks every proposed branch and tag, including intermediate commits and annotated tag messages. It rejects empty subdirectories, unapproved paths and modes, binary and archive signatures, invalid text, private markers and registered files even when renamed. Deletion sends no new objects. Missing or altered register data blocks publication.
+
+A maintainer must review the staged diff, each outgoing commit and tag, changed paths, provenance, attribution, licences and example data. Inspect edits and excerpts separately. Recheck the installed copies and policy after changes.
 
 Local hooks can be bypassed or absent in another clone. Digest checks cannot identify arbitrary edits or excerpts. Never send historical sources, archives or derivatives to any hosted service. Neither this check nor a working build clears a combined executable for distribution.
 
