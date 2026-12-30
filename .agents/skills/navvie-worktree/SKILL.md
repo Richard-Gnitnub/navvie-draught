@@ -31,10 +31,17 @@ To demonstrate rejection, use an isolated copy of the [disposable selector fixtu
 ## Retire a task worktree
 
 1. Check registration, ownership, activity, locks and the exact tip’s ancestry in freshly fetched `origin/main`. Keep unrelated, shared, locked, dirty, unmerged or uncertain trees. Never remove the primary checkout.
-2. Use Git that recognises `core.fsmonitor=false` as disabling the filesystem monitor. A stale monitor can hide edits. From each candidate’s root run `git -c core.fsmonitor=false status --porcelain=v1 -z --no-renames --untracked-files=all --ignored` and `git ls-files -v -z`. Read both complete NUL-delimited outputs locally. Keep the tree if either scan fails or is incomplete.
+2. Use Git that supports Boolean `core.fsmonitor`. From each candidate’s root run both scans below. The status overrides bypass stale monitor data and enable change-time checks. Read both complete NUL-delimited outputs locally. Keep the tree if either scan fails or is incomplete.
+
+   ```sh
+   git -c core.fsmonitor=false -c core.trustctime=true status --porcelain=v1 -z --no-renames --untracked-files=all --ignored
+   git ls-files -v -z --stage
+   ```
+
    - Check the first byte of each `ls-files` record. Keep the tree on `S` (`skip-worktree`) or any lowercase tag (`assume-unchanged`, including `s` for both flags). These flags can hide tracked edits from `git status`. Leave them intact.
+   - Split each index record at the first tab. Require a stage-0 regular file (`100644` or `100755`) with the matching owner-execute bit. Reject symlinks anywhere in the path before hashing. Compare `git hash-object --no-filters -- "$path"` with the indexed blob ID. Keep the tree on any error or mismatch, even if timestamps match.
    - First report only the worktree, branch, tip, counts of tracked changes, untracked (`??`) and ignored (`!!`) entries from `git status`, and any blockers. Report flagged entries by count only.
 3. Preserve evidence privately outside the checkout. Git can delete ignored files even without force. Keep the tree until **every ignored file**, including local `.box` plans, has been moved with permission to private storage and verified there. Report eligible paths and branches. Require explicit removal authority for the exact linked checkout.
 4. Require successful selector `status` to identify the current tree. Leave a valid different selection intact. If PyCharm selects the retiring tree, stop both applications and debug sessions and preserve receipts. Fetch `origin` and require a clean primary checkout on `main` at exactly `origin/main`. Explicitly select that root for both targets. Repeat the selector, PyCharm reload, source link and restart checks above against `main`. Use it only for comparison builds.
-5. Immediately before **every removal**, recheck ownership, tip, ancestry, activity and locks. Repeat both scans from step 2 with the monitor disabled for `git status`. Require all three status counts to be zero and no flagged index entries. Require successful `status`, match its output to Git and verify both PyCharm targets resolve to the same explicitly selected checkout outside the retiring tree. If any check fails, keep the tree.
-6. Use only non-forced `git -c core.fsmonitor=false worktree remove`. Verify the remaining worktrees and PyCharm selection. Branch deletion needs separate authority.
+5. Immediately before **every removal**, recheck ownership, tip, ancestry, activity and locks. Repeat all of step 2, including the file and mode comparisons. Require all three status counts to be zero and no flagged index entries. Require successful `status`, match its output to Git and verify both PyCharm targets resolve to the same explicitly selected checkout outside the retiring tree. If any check fails, keep the tree.
+6. Use only non-forced `git -c core.fsmonitor=false -c core.trustctime=true worktree remove`. Verify the remaining worktrees and PyCharm selection. Branch deletion needs separate authority.
