@@ -71,6 +71,9 @@ def test_workflow(repo, scratch):
         reject_evidence(name, f'wrong {name} orientation', (receipt / other).read_bytes())
         pages = (receipt / name).read_bytes()
         reject_evidence(name, f'multiple {name} pages', re.sub(rb'(?m)^Pages: +1$', b'Pages: 2', pages))
+        rotated = re.sub(rb'(?m)^Page rot: +0$', b'Page rot: 90', pages)
+        reject_evidence(name, f'rotated {name}', rotated)
+        reject_evidence(name, f'conflicting {name} rotation', pages + b'\nPage rot: 90\n')
 
     listing = (receipt / 'images').read_bytes()
     for kind in ('image', 'smask'):

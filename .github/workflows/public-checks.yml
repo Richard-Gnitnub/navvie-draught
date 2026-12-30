@@ -79,7 +79,10 @@ jobs:
             test -s "$run/$result"
           done
           for page in landscape portrait; do
+            # Require exactly one page count, size and rotation per report.
+            test "$(grep -Ec '^(Pages|Page size|Page rot):' "$run/$page")" -eq 3
             grep -Eqx 'Pages: +1' "$run/$page"
+            grep -Eqx 'Page rot: +0' "$run/$page"
           done
           grep -Eq '^Page size: +842 x 595 pts( |$)' "$run/landscape"
           grep -Eq '^Page size: +595 x 842 pts( |$)' "$run/portrait"
