@@ -1,0 +1,16 @@
+PASS  Six editable scenery groups, anchors, palette, scale, independent copies, save/reopen and rejection
+PASS  drawing, transforms, grouping, layers, pictures, undo, preview, track refresh, refit, Willowbrook
+PASS  v1 validation, track fit and refresh, affine transforms, embedded image, UTF-8, interrupted save
+PASS  trackpad registration, signed scales, clipping, layers, alpha, embedded picture, no captured track
+PASS  layers, geometry, clipped zoom, rotated picture and labels, Willowbrook PNG and vector PDF
+PASS  scenery drag, click, cancellation, undo, zoom, pan, refit and model scale
+PASS  field, road and title styles, scenery tile drag and pick-and-place
+PASS  Trackpad checkbox, refresh, redraw counts, hidden edits, return, history and replacement
+PASS  real window, header, tool icon, preview, fill, outline, portrait export and reopen
+PASS  Verified 564g patch, native launch, Alt+End, both canvases, pointer widths, quit guard and three AggPas paths
+PASS  Rejected flipped trackpad scale and narrowed pointer arithmetic
+PASS  Direct callbacks, geometry, control copies, independence, visibility, redraw and invalid input rejection
+PASS  Rejected duplicated control, ignored timber changes and skipped final coordinates
+PASS  Rejected hidden control, missing sleepers, incorrect Y datum scale, missing redraw and broken toggle callbacks
+PASS  Nonmodal native window, refresh, placement, undo/redo, artwork, hide/reopen and quit guard
+PASS  Direct callbacks, geometry, control copies, independence, visibility, redraw and invalid input rejection

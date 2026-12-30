@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Local PyCharm adapter. Install beside navvie.json and lazbuild.local."""
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+for key in list(os.environ):
+    if key.startswith('GIT_'):
+        del os.environ[key]
+
+TOOLS = Path(__file__).resolve().parent
+IDE = TOOLS.parent
+ACTIVE = IDE / 'active'
+STATE = TOOLS / 'selected.json'
+UNITS = ['sbmodel.pas', 'sbassets.pas', 'sbpaint.pas', 'sbcanvas.pas', 'sbwindow.pas']
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def git(path, *args):
+    return subprocess.check_output(['git', '-C', path, *args], text=True).rstrip('\n')
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def configuration():
+    config = json.loads((TOOLS / 'navvie.json').read_text())
+    require(isinstance(config['host'], dict) and set(config['host']) == {
+        'pad_unit.pas', 'pad_unit.lfm', 'grid_unit.pas', 'math_unit.pas',
+        'control_room.pas', 'OpenTemplot2026_564.lpi'}, 'Expected all six 564g host pins')
+    return config
+
+
+def inspect(path, config):
+    main = Path(config['repository']).resolve(strict=True)
+    common = main / '.git'
+    require(common.is_dir() and git(main, 'remote', 'get-url', 'origin') == config['remote'],
+            'Wrong public repository or remote')
+    require(str(path) == git(path, 'rev-parse', '--show-toplevel') and
+            str(common) == git(path, 'rev-parse', '--path-format=absolute', '--git-common-dir'),
+            'Choose the root of a registered public worktree')
+    branch = git(path, 'branch', '--show-current')
+    head = git(path, 'rev-parse', 'HEAD')
+    registered = git(main, 'worktree', 'list', '--porcelain', '-z').split('\0\0')
+    require(any(r.split('\0')[:3] == [f'worktree {path}', f'HEAD {head}', f'branch refs/heads/{branch}']
+                for r in registered), 'Missing, detached or stale checkout')
+    dirty = bool(git(path, 'status', '--porcelain', '--untracked-files=all'))
+    if path == main or branch == 'main':
+        require(path == main and branch == 'main' and not dirty and
+                head == git(main, 'rev-parse', 'origin/main'), 'Main must be clean and match origin/main')
+    require(digest(path / 'src/host/564g.patch') == config['patch'],
+            'Patch changed. Verify and refresh the local 564g development host first')
+    for name, expected in config['host'].items():
+        require(digest(IDE / 'Templot5' / name) == expected, f'Local 564g host drift in {name}')
+    inputs = {}
+    for target, extra in [('Sketchboard', ['sketchboard.lpr', 'examples']), ('Templot5', ['host/open_sketchboard.inc'])]:
+        for name in UNITS + extra:
+            source = path / 'src' / name
+            link = IDE / target / source.name
+            require(source.resolve(strict=True) == source and link.is_symlink() and
+                    link.readlink() == ACTIVE / 'src' / name, f'Unexpected source link {link}')
+            if name != 'examples':
+                inputs[name] = digest(source)
+    identity = [str(path), branch, git(path, 'rev-parse', '--absolute-git-dir'), path.stat().st_ino]
+    print(f'{path}  {branch}  {head}  {"dirty" if dirty else "clean"}', flush=True)
+    return identity, head, inputs
+
+
+def selected(config):
+    require(STATE.is_file() and ACTIVE.is_symlink(), 'Select a worktree first')
+    result = inspect(ACTIVE.resolve(strict=True), config)
+    require(json.loads(STATE.read_text()) == result[0], 'Selection changed. Reselect explicitly')
+    return result
+
+
+TARGETS = {
+    IDE / 'Sketchboard/sketchboard.lpi': IDE / 'Sketchboard/build/sketchboard',
+    IDE / 'Templot5/OpenTemplot2026_564.lpi': IDE / 'Templot5/TEMPLOT5_OUTPUT/templot_5.exe',
+}
+
+
+def invalidate(project):
+    binary = TARGETS[project]
+    require(binary.parent.resolve() == binary.parent, 'Unexpected build directory')
+    binary.unlink(missing_ok=True)
+    (TOOLS / (project.name + '.json')).unlink(missing_ok=True)
+
+
+def build(args):
+    projects = [Path(arg).resolve() for arg in args if arg.endswith('.lpi')]
+    require(len(projects) == 1 and projects[0] in TARGETS, 'Expected one configured Lazarus project')
+    project = projects[0]
+    binary = TARGETS[project]
+    invalidate(project)
+    identity, head, inputs = selected(configuration())
+    print(f'Building {project.name} from {identity[0]}', flush=True)
+    command = [str(project) if arg.endswith('.lpi') else arg for arg in args]
+    try:
+        subprocess.run([TOOLS / 'lazbuild.local', '--build-all', *command], cwd=IDE, check=True)
+        require(binary.is_file() and binary.stat().st_size, 'No new executable')
+        require(selected(configuration()) == (identity, head, inputs), 'Source changed during build. Build again')
+        record = dict(project=project.name, selection=identity, commit=head,
+                      inputs=inputs, executable=digest(binary))
+        (TOOLS / (project.name + '.json')).write_text(json.dumps(record, indent=2))
+    except BaseException:
+        invalidate(project)
+        raise
+
+
+def main(args):
+    with (TOOLS / 'selection.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if len(args) == 2 and args[0] == 'select':
+            path = Path(args[1]).resolve(strict=True)
+            identity, _, _ = inspect(path, configuration())
+            require(ACTIVE.is_symlink() or not ACTIVE.exists(), 'Unexpected active folder')
+            for project in TARGETS:
+                invalidate(project)
+            new = IDE / '.active-next'
+            new.symlink_to(path, target_is_directory=True)
+            new.replace(ACTIVE)
+            STATE.write_text(json.dumps(identity))
+        elif args[:1] == ['build']:
+            build(args[1:])
+        elif args == ['status']:
+            selected(configuration())
+        else:
+            raise ValueError('Usage: worktree select PATH | status')
+
+
+if __name__ == '__main__':
+    try:
+        main(sys.argv[1:])
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
+        sys.exit(f'Worktree unavailable: {exc}')

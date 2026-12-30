@@ -2,22 +2,21 @@
 
 Run these commands from the repository root in Bash on x86-64 Linux. The reference environment uses Lazarus 3.0 with GTK2 and source units, Free Pascal 3.2.2, DejaVu fonts, Poppler tools, Xvfb, xauth and Git. Set `L` to the Lazarus installation if it differs.
 
-## Build and run the seven editor suites
+## Run from the repository root
 
-```bash
-set -euo pipefail
-cd src
-sha256sum -c review/SHA256SUMS
-L=${L:-/usr/lib/lazarus/3.0}
-mkdir -p build/checks
-lazbuild --pcp="$PWD/build/pcp" --lazarusdir="$L" --no-write-project --widgetset=gtk2 sketchboard.lpi
-for suite in assets canvas model overlay paint placement window; do
-  fpc -B -gl -gh -Criot -Sa -Fu. -Fu"$L"/lcl/units/x86_64-linux{,/gtk2} \
-    -Fu"$L/components/lazutils/lib/x86_64-linux" -Fu"$L/packager/units/x86_64-linux" \
-    -Fu"$L/components/aggpas/src" -FUbuild/checks -FEbuild/checks "tests/${suite}_checks.lpr"
-  HEAPTRC='haltonnotreleased skipifnoleaks' xvfb-run -a -s '-screen 0 1600x1000x24' "build/checks/${suite}_checks"
-done
+```sh
+tools/check
+tools/check-host "$archive"
+tools/check-all
 ```
+
+Choose the level you need. Use Python 3.10+ with assertions enabled. Each command builds fresh inputs under the ignored build directory. Evidence goes outside the worktree. See [local setup](../tools/README.md) for prerequisites and the interactive PyCharm tests.
+
+- `tools/check` verifies the 23-entry manifest, builds Sketchboard, runs seven editor suites and five callback checks without the host, checks exports and tests the selector and publication guard against disposable local repositories.
+- `tools/check-host` also checks a local 564g ZIP with unzip. Set `archive` to its absolute path or omit the argument to use the local configuration. The pinned digest must match. The patch applies to six temporary files. The combined run must match [all 16 expected results](../tools/results.txt), including the launch, drawing paths, pointer widths, quit guard and deliberate mutations.
+- `tools/check-all` requires the private maintainer setup and adds publication preflight and local application builds. The host fixture uses stand-ins. Exercise the [real application](host/README.md) separately.
+
+The reference exports are single A4 pages, 842 × 595 points for Willowbrook and 595 × 842 points for portrait. Willowbrook has 20 images and 20 soft masks. The 300 dpi PNGs measure 3508 × 2481 pixels and 2481 × 3508 pixels. The two PNGs and the Willowbrook PDF rendered with Poppler at 1130 pixels must match the [reviewed reference hashes](../tools/exports.txt). Investigate rendering differences before changing any reference.
 
 The suites cover the scenery groups, canvas interactions, file validation and undo, Trackpad alignment, picture rendering, symbol placement and native window behaviour. The manifest covers the 23 editor inputs, including the example, host patch and guides. It excludes this page and the manifest itself.
 
@@ -29,29 +28,3 @@ The suites cover the scenery groups, canvas interactions, file validation and un
 - On a full sheet, reject any growth from grouping, ungrouping, moving between layers, transforming, refitting, changing appearance or lettering, or refreshing the track. Deletion must still work so an oversized drawing can be recovered.
 - Scenery must survive a save-format round trip at track scales from 1e-8 through 1e-6. Each individual transform must remain invertible.
 - Off-page shapes must stay invisible even when projected coordinates exceed the rasterizer’s fixed-point range. Fills and strokes crossing the viewport must retain their visible portions.
-
-## Check the integration
-
-Continue from `src`. For the callback fixture alone, run the command below without an archive.
-
-```bash
-xvfb-run -a env SB_LCL=1 LAZARUS_DIR="$L" host/check.sh
-```
-
-For the full fixture and patch check, supply a local copy of the 564g source ZIP. The script checks its digest, applies the patch to six temporary files and tests the launch, both drawing paths, pointer widths and quit guard. Keep the archive outside the repository.
-
-```bash
-xvfb-run -a env SB_LCL=1 LAZARUS_DIR="$L" host/check.sh "$HOME/Downloads/T5_FILES_564G_11_AUG_2026.zip"
-```
-
-The fixture uses stand-ins for host data. To exercise the actual Windows application, follow the [separate build and round trip](host/README.md).
-
-## Inspect the exports
-
-```sh
-pdfinfo build/paint/willowbrook.pdf
-pdfinfo build/portrait.pdf
-pdfimages -list build/paint/willowbrook.pdf
-```
-
-Expect single A4 pages, 842 × 595 points for Willowbrook and 595 × 842 points for portrait. The reference Willowbrook PDF contains 20 images and 20 soft masks. The 300 dpi PNGs measure 3508 × 2481 pixels and 2481 × 3508 pixels respectively.
