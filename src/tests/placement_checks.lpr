@@ -250,6 +250,39 @@ begin
     Transform(M);
     Undo;
     Assert((Items.Count=5) and (UndoStack.Count=1),'Undo could not restore valid pictures');
+
+    // Pad a separate item so the next picture exceeds the save format by one
+    // byte, while compressed history and the pixel count still fit.
+    Replace(NewDrawing);
+    PlacePicture(Picture);
+    Operate(opDuplicate);
+    Undo;
+    MouseDown(mbLeft,[],327,240);
+    MouseUp(mbLeft,[],327,240);
+    Assert((Selected=Items.Objects[0]) and (UndoStack.Count=1) and (RedoStack.Count=1));
+    Obj := GetJSON(Line) as TJSONObject;
+    Obj.Strings['padding'] := '';
+    Items.Add(Obj);
+    Items.Add(Selected.Clone);
+    I := MaxDrawing+1-Length(Doc.AsJSON);
+    Items.Delete(2);
+    Obj.Strings['padding'] := StringOfChar('x',I);
+    Reject(pictureImport);
+
+    // The copy also needs space for its new 4 mm translation.
+    Obj.Strings['padding'] := '';
+    Items.Add(Selected.Clone);
+    M := IdentityMatrix;
+    M.TX := 4;
+    M.TY := 4;
+    TransformItem(Items.Objects[2],M);
+    I := MaxDrawing+1-Length(Doc.AsJSON);
+    Items.Delete(2);
+    Obj.Strings['padding'] := StringOfChar('x',I);
+    Reject(duplicate);
+    Obj.Strings['padding'] := StringOfChar('x',I-1);
+    Operate(opDuplicate);
+    Assert(Length(Doc.AsJSON)=MaxDrawing,'Copy at exactly 64 MiB should fit');
   finally
     DeleteFile(Picture);
   end;

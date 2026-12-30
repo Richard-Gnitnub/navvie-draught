@@ -36,6 +36,7 @@ function LoadDrawing(const FileName: string): TJSONObject;
 function ParseDrawing(const Data: string): TJSONObject;
 procedure SaveDrawing(Doc: TJSONObject; const FileName: string);
 procedure ValidateDrawing(Doc: TJSONObject);
+procedure CheckDrawingSize(Bytes: Int64);
 function ImportPicture(const FileName: string; out Aspect: Double): string;
 function DecodePicture(const Data: string): TPicture;
 procedure AtomicWrite(const FileName: string; Data: TStream);
@@ -369,6 +370,11 @@ begin
   end;
 end;
 
+procedure CheckDrawingSize(Bytes: Int64);
+begin
+  Require(Bytes <= MaxDrawing, 'Drawing exceeds 64 MiB.');
+end;
+
 procedure SaveDrawing(Doc: TJSONObject; const FileName: string);
 var
   S: TStringStream;
@@ -376,7 +382,7 @@ begin
   ValidateDrawing(Doc);
   S := TStringStream.Create(Doc.AsJSON);
   try
-    Require(S.Size <= MaxDrawing, 'Drawing exceeds 64 MiB.');
+    CheckDrawingSize(S.Size);
     AtomicWrite(FileName, S);
   finally
     S.Free;

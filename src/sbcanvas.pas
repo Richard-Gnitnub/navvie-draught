@@ -50,6 +50,7 @@ type
     procedure Changed(RepaintPage: Boolean = True);
     procedure CancelGesture;
     procedure FinishShape;
+    procedure CheckAddition(Obj: TJSONObject; var Bytes: Int64);
     procedure Add(Obj: TJSONObject);
     procedure SetPreview(Value: Boolean);
   protected
@@ -247,14 +248,15 @@ begin
             NearArc(U*(-1),V*(-1),Pi/4) or NearArc(V*(-1),U,Pi/4);
 end;
 
-function Matches(Obj: TJSONObject; Page: TPointF; Tol: Double; const Outer: TSBMatrix): Boolean;
+function Matches(Obj: TJSONObject; Page: TPointF; LocalX,LocalY,Tol: Double;
+  const Outer: TSBMatrix): Boolean;
 var
   K: string;
-  M: TSBMatrix;
+  Local,M: TSBMatrix;
   A: TJSONArray;
   P,V,W,Q: TPointF;
   I: Integer;
-  D,Stroke,RX,RY: Double;
+  DX,DY,D,Stroke,RX,RY: Double;
   R: TRectF;
   Filled: Boolean;
 
@@ -266,17 +268,23 @@ var
   end;
 
 begin
+  // Invert one level at a time. A valid product can lose its determinant to rounding.
+  Local := MatrixOf(Obj);
+  CheckTransform(Local);
+  D := Local.A*Local.D-Local.B*Local.C;
+  DX := LocalX-Local.TX;
+  DY := LocalY-Local.TY;
+  LocalX := (Local.D*DX-Local.C*DY)/D;
+  LocalY := (Local.A*DY-Local.B*DX)/D;
+  M := Compose(Outer,Local);
   K := Obj.Strings['kind'];
-  M := Compose(Outer,MatrixOf(Obj));
   if K='group' then begin
     A := Obj.Arrays['items'];
-    for I:=A.Count-1 downto 0 do if Matches(A.Objects[I],Page,Tol,M) then Exit(True);
+    for I:=A.Count-1 downto 0 do
+      if Matches(A.Objects[I],Page,LocalX,LocalY,Tol,M) then Exit(True);
     Exit(False);
   end;
-  D := M.A*M.D-M.B*M.C;
-  if D=0 then Exit(False);
-  Q := Page-XY(M.TX,M.TY);
-  P := XY((M.D*Q.X-M.C*Q.Y)/D,(M.A*Q.Y-M.B*Q.X)/D);
+  P := XY(LocalX,LocalY);
   A := Obj.Arrays['points'];
   V := Pt(A,0);
   if K='text' then begin
@@ -586,12 +594,21 @@ begin
   Result := True;
 end;
 
+procedure TSketchCanvas.CheckAddition(Obj: TJSONObject; var Bytes: Int64);
+begin
+  // AsJSON separates array elements with a comma and an optional space.
+  if Items.Count>0 then Inc(Bytes,1+Ord(not TJSONData.CompressedJSON));
+  Inc(Bytes,Length(Obj.AsJSON));
+  CheckDrawingSize(Bytes);
+end;
+
 procedure TSketchCanvas.Operate(Op: TOperation);
 var
   I,Posn: Integer;
   Picked,Members: TJSONArray;
   Obj,Child: TJSONObject;
   Below: Boolean;
+  Bytes: Int64;
   Total: TItemTotals;
 begin
   if FPreview or (SelectionCount=0) or ((Op=opGroup) and not CanGroup) then Exit;
@@ -605,15 +622,6 @@ begin
         for I:=0 to Items.Count-1 do
           CheckItem(Items.Objects[I],Ord(FSelected.IndexOf(Items[I])>=0),Total,icStructure);
       end;
-    opDuplicate:
-      begin
-        for I:=0 to Items.Count-1 do CheckItem(Items.Objects[I],0,Total,icPictures);
-        for I:=0 to SelectionCount-1 do begin
-          Obj := TJSONObject(FSelected[I]);
-          CheckTransform(Compose(OffsetBy(4,4),MatrixOf(Obj)));
-          CheckItem(Obj,0,Total,icPictures);
-        end;
-      end;
     opUngroup:
       begin
         Members := Selected.Arrays['items'];
@@ -621,26 +629,37 @@ begin
           CheckTransform(Compose(MatrixOf(Selected),MatrixOf(Members.Objects[I])));
       end;
   end;
-  Remember;
   Picked := TJSONArray.Create;
   try
+    if Op=opDuplicate then begin
+      for I:=0 to Items.Count-1 do CheckItem(Items.Objects[I],0,Total,icPictures);
+      Bytes := Length(Doc.AsJSON);
+      for I:=0 to Items.Count-1 do
+        if FSelected.IndexOf(Items[I])>=0 then begin
+          Obj := Items.Objects[I].Clone as TJSONObject;
+          Picked.Add(Obj);
+          TransformItem(Obj,OffsetBy(4,4));
+          CheckTransform(MatrixOf(Obj));
+          CheckItem(Obj,0,Total,icPictures);
+          CheckAddition(Obj,Bytes);
+        end;
+    end;
+    Remember;
     Posn := Items.Count;
-    for I:=Items.Count-1 downto 0 do
-      if FSelected.IndexOf(Items[I])>=0 then begin
-        Posn := I;
-        if Op=opDuplicate then Picked.Insert(0,Items[I].Clone)
-        else Picked.Insert(0,Items.Extract(I));
-      end;
+    if Op<>opDuplicate then
+      for I:=Items.Count-1 downto 0 do
+        if FSelected.IndexOf(Items[I])>=0 then begin
+          Posn := I;
+          Picked.Insert(0,Items.Extract(I));
+        end;
     FSelected.Clear;
     Below := Picked.Objects[0].Get('behind',False);
     case Op of
       opDelete: Picked.Clear;
-      opFront,opBack,opDuplicate:
+      opFront,opBack:
         begin
           if Op=opBack then Posn := 0 else Posn := Items.Count;
-          for I:=0 to Picked.Count-1 do
-            if Op=opDuplicate then TransformItem(Picked.Objects[I],OffsetBy(4,4))
-            else Picked.Objects[I].Booleans['behind'] := Op=opBack;
+          for I:=0 to Picked.Count-1 do Picked.Objects[I].Booleans['behind'] := Op=opBack;
         end;
       opGroup:
         begin
@@ -673,13 +692,15 @@ begin
 end;
 
 procedure TSketchCanvas.Add(Obj: TJSONObject);
-var Total: TItemTotals; I: Integer; Mode: TItemCheck;
+var Total: TItemTotals; I: Integer; Mode: TItemCheck; Bytes: Int64;
 begin
   try
     Total := Default(TItemTotals);
     CheckItem(Obj,0,Total,icFull);
     if Total.Pixels>0 then Mode:=icPictures else Mode:=icStructure;
     for I:=0 to Items.Count-1 do CheckItem(Items.Objects[I],0,Total,Mode);
+    Bytes := Length(Doc.AsJSON);
+    CheckAddition(Obj,Bytes);
     Remember;
     Items.Add(Obj);
   except
@@ -851,7 +872,7 @@ begin
   for Layer:=0 to 1 do
     for I:=Items.Count-1 downto 0 do begin
       Obj := Items.Objects[I];
-      if (Obj.Get('behind',False)=(Layer=1)) and Matches(Obj,P,Tol,IdentityMatrix) then Exit(Obj);
+      if (Obj.Get('behind',False)=(Layer=1)) and Matches(Obj,P,P.X,P.Y,Tol,IdentityMatrix) then Exit(Obj);
     end;
   Result := nil;
 end;

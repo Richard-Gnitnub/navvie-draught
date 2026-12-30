@@ -171,6 +171,16 @@ begin
   Tap(338,150);
   Assert(Selected=nil,'Stretched ellipse caught a distant click');
 
+  // Each determinant is one, but their product matrix loses that precision.
+  Replace(ParseDrawing(Prefix +
+    '{"kind":"group","transform":[10000000,1,9999999,1,100,100],"items":[' +
+      '{"kind":"line","points":[[0,0],[1,0]],"transform":[10000000,1,9999999,1,0,0]}]}]}'));
+  Tap(230,230);
+  Assert(Selected=Items.Objects[0],'Nested transforms hid the line origin');
+  ClearSelection;
+  Tap(230,250);
+  Assert(Selected=nil,'Nested transforms caught a distant click');
+
   Replace(NewDrawing);
   Choose(stRect);
   Drag(70,90,150,130);

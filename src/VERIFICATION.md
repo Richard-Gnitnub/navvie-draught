@@ -23,8 +23,9 @@ The suites cover the scenery groups, canvas interactions, file validation and un
 
 ### Editing and rendering regressions
 
-- Selection must retain a four-pixel margin under stretching, shearing and nested transforms. A flat ellipse must only hit its segment.
+- Selection must retain a four-pixel margin under stretching, shearing and nested transforms. A flat ellipse must only hit its segment. A grouped line must remain selectable when each transform is invertible but the combined determinant rounds to zero.
 - Reject edits that exceed object, nesting, transform or picture limits before changing the drawing, selection, revision or either history stack. Five 12-megapixel pictures must still support Undo after a sixth import or a duplicate is refused.
+- Inserting artwork or duplicating a selection must respect the 64 MiB limit in the saved JSON, including separators and the copy offset. A picture import or duplicate one byte over must leave both history stacks, selection, revision and drawing intact. A copy at exactly the limit must succeed.
 - Scenery must survive a save-format round trip at track scales from 1e-8 through 1e-6. Each individual transform must remain invertible.
 - Off-page shapes must stay invisible even when projected coordinates exceed the rasterizer’s fixed-point range. Fills and strokes crossing the viewport must retain their visible portions.
 
