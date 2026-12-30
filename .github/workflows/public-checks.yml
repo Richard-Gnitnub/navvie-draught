@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Public verification
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  public:
+    name: Navvie Draught Public Checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the tested revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Identify the tested commit
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            [[ $PR_HEAD =~ ^[0-9a-f]{40}$ ]]
+            echo "PR head $PR_HEAD"
+            echo "Tested merge $GITHUB_SHA"
+          else
+            echo "Tested push $GITHUB_SHA"
+          fi
+
+      - name: Install the Ubuntu 24.04 toolchain
+        run: |
+          # Keep upstream versions fixed while allowing Ubuntu security revisions.
+          packages=(
+            'fp-compiler-3.2.2=3.2.2+dfsg-*' 'fp-units-misc-3.2.2=3.2.2+dfsg-*'
+            'lazarus-src-3.0=3.0+dfsg1-*' 'lcl-utils-3.0=3.0+dfsg1-*'
+            'lcl-units-3.0=3.0+dfsg1-*' 'lcl-gtk2-3.0=3.0+dfsg1-*'
+            'libgtk2.0-0t64=2.24.33-*' 'fonts-dejavu-core=2.37-*'
+            'xvfb=2:21.1.12-*' 'xauth=1:1.1.2-*' 'poppler-utils=24.02.0-*'
+          )
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends "${packages[@]}" > /dev/null
+          dpkg-query -W "${packages[@]%%=*}" libfreetype6 libpango-1.0-0 libcairo2
+          git --version
+          python3 --version
+
+      - name: Run the public checks
+        id: verify
+        run: |
+          # The local command can print a raw log tail on failure.
+          log="$RUNNER_TEMP/public-checks.log"
+          if ! tools/check > "$log" 2>&1; then
+            grep -axE '(BLOCKED|FAIL) (prerequisites|notices|manifest|safeguards|staging|editor|callbacks|exports|public)' "$log" \
+              || echo 'FAIL public checks'
+            exit 1
+          fi
+
+          # A zero exit alone does not establish that every stage ran.
+          trap 'echo "FAIL incomplete public evidence"' ERR
+          set -- .git/verification/public-*
+          test "$#" -eq 1
+          run=$1
+          test -s "$run/status"
+          for stage in notices manifest safeguards staging editor callbacks exports; do
+            grep -Fxq "Running $stage" "$run/status"
+          done
+          grep -Fxq 'PASS public' "$run/status"
+          for result in notices inputs worktree publication results no-host landscape portrait images exports; do
+            test -s "$run/$result"
+          done
+          for page in landscape portrait; do
+            # Require exactly one page count, size and rotation per report.
+            test "$(grep -Ec '^(Pages|Page size|Page rot):' "$run/$page")" -eq 3
+            grep -Eqx 'Pages: +1' "$run/$page"
+            grep -Eqx 'Page rot: +0' "$run/$page"
+          done
+          grep -Eq '^Page size: +842 x 595 pts( |$)' "$run/landscape"
+          grep -Eq '^Page size: +595 x 842 pts( |$)' "$run/portrait"
+          awk '$3 == "image" || $3 == "smask" {
+                 if ($1 !~ /^1$/) wrong_page = 1
+                 count[$3]++
+               }
+               END {exit (wrong_page || count["image"] != 20 || count["smask"] != 20)}' "$run/images"
+          cmp -s "$run/results" <(head -9 tools/results.txt)
+          cmp -s "$run/no-host" <(tail -5 tools/results.txt)
+          cmp -s "$run/exports" tools/exports.txt
+          for image in paint/willowbrook portrait paint/plan; do
+            grep -Ex "[a-f0-9]{64}  ${image}[.]png" "$run/exports"
+          done
+          echo 'PASS public checks including 7 editor suites and 5 simulated callbacks'
