@@ -18,6 +18,15 @@ PRIVATE = re.compile(
     r'(?:password|api[_-]?key|access[_-]?token)\s*[:=]\s*\S+|'
     r'https?://[^/\s]+:[^/\s]+@|[A-Za-z0-9+/]{160,}', re.I)
 SUFFIXES = {'.md', '.txt', '.sh', '.py', '.pas', '.inc', '.lpr', '.lpi', '.patch', '.sketchboard', ''}
+WORKFLOW = '.github/workflows/public-checks.yml'
+
+
+def approved_source(path, mode):
+    if path == WORKFLOW:
+        return mode == '100644'
+    source = Path(path)
+    return (not path.casefold().startswith('.github/workflows/') and
+            source.name.casefold() not in ('.yml', '.yaml') and source.suffix in SUFFIXES)
 
 
 def require(ok, message):
@@ -33,7 +42,16 @@ def policy():
     common = Path(git('rev-parse', '--path-format=absolute', '--git-common-dir').decode().strip())
     require(git('rev-parse', '--is-shallow-repository').strip() == b'false'
             and not (common / 'info/grafts').exists(), 'Full, unmodified history required')
-    config = json.loads((common / 'hooks/publication.json').read_text())
+    policy_bytes = (common / 'hooks/publication.json').read_bytes()
+    pinned = git('config', '--local', '--get-all', 'navvie.publicationSHA256').decode().splitlines()
+    require(pinned == [sha256(policy_bytes).hexdigest()], 'Publication policy digest mismatch')
+    config = json.loads(policy_bytes)
+    hook = Path(git('rev-parse', '--path-format=absolute', '--git-path', 'hooks/pre-push').decode().strip())
+    require(hook.is_file() and not hook.is_symlink() and os.access(hook, os.X_OK),
+            'Missing or inactive pre-push hook')
+    installed = hook.read_bytes()
+    require(sha256(installed).hexdigest() == config['guard_sha256'] and installed == Path(__file__).read_bytes(),
+            'Pre-push hook differs from the reviewed guard')
     data = Path(config['register']).read_bytes()
     require(sha256(data).hexdigest() == config['sha256'], 'Register digest mismatch')
     header, *rows = csv.reader(io.StringIO(data.decode('utf-8-sig')))
@@ -96,7 +114,7 @@ def main(args):
                 continue
             source = Path(path)
             require(kind == 'blob' and mode in ('100644', '100755') and
-                    config['files'].get(path) == mode and source.suffix in SUFFIXES and
+                    config['files'].get(path) == mode and approved_source(path, mode) and
                     folder not in path.casefold() and source.name.casefold() not in names,
                     f'Unapproved path or mode in {commit}')
             if object_id in seen:
