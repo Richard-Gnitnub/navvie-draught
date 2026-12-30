@@ -75,9 +75,16 @@ jobs:
             grep -Fxq "Running $stage" "$run/status"
           done
           grep -Fxq 'PASS public' "$run/status"
-          for result in notices inputs worktree publication results no-host exports; do
+          for result in notices inputs worktree publication results no-host landscape portrait images exports; do
             test -s "$run/$result"
           done
+          for page in landscape portrait; do
+            grep -Eqx 'Pages: +1' "$run/$page"
+          done
+          grep -Eq '^Page size: +842 x 595 pts( |$)' "$run/landscape"
+          grep -Eq '^Page size: +595 x 842 pts( |$)' "$run/portrait"
+          awk '$3 == "image" {images++} $3 == "smask" {masks++}
+               END {exit (images != 20 || masks != 20)}' "$run/images"
           cmp -s "$run/results" <(head -9 tools/results.txt)
           cmp -s "$run/no-host" <(tail -5 tools/results.txt)
           cmp -s "$run/exports" tools/exports.txt

@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Verify public failure cases against a disposable clone of HEAD."""
 import argparse
+from contextlib import contextmanager
 from hashlib import sha256
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -11,6 +13,19 @@ import tempfile
 source = Path(__file__).resolve().parents[1]
 env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
 env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
+
+
+@contextmanager
+def damaged_file(path, data):
+    original = path.read_bytes()
+    try:
+        if data is None:
+            path.unlink()
+        else:
+            path.write_bytes(data)
+        yield
+    finally:
+        path.write_bytes(original)
 
 
 def test_workflow(repo, scratch):
@@ -31,27 +46,42 @@ def test_workflow(repo, scratch):
 
     # A damaged public drawing must fail without exposing the build log.
     example = repo / 'src/examples/willowbrook.sketchboard'
-    drawing = example.read_bytes()
-    example.write_bytes(b'{}')
-    verify('rejected damaged example', False, ['FAIL manifest'])
-    example.write_bytes(drawing)
+    with damaged_file(example, b'{}'):
+        verify('rejected damaged example', False, ['FAIL manifest'])
     receipts = repo / '.git/verification'
     receipts.rename(Path(scratch) / 'failed')
 
     hashes = (repo / 'tools/exports.txt').read_text().splitlines()
-    verify('complete public results', True,
-           hashes + ['PASS public checks including 7 editor suites and 5 simulated callbacks'])
+    complete_results = hashes + ['PASS public checks including 7 editor suites and 5 simulated callbacks']
+    verify('complete public results', True, complete_results)
 
     # Replay the real receipt with a faulty checker that reports success.
     (repo / 'tools/check').write_text('#!/bin/sh\necho "raw diagnostic"\nexit 0\n')
     receipt, = receipts.glob('public-*')
-    status = receipt / 'status'
-    complete = status.read_text()
-    status.write_text(complete.replace('Running callbacks\n', ''))
-    verify('rejected skipped callbacks', False, ['FAIL incomplete public evidence'])
-    status.write_text(complete)
-    (receipt / 'results').write_bytes(b'')
-    verify('rejected empty results', False, ['FAIL incomplete public evidence'])
+    verify('intact replay', True, complete_results)
+
+    def reject_evidence(name, case, data):
+        with damaged_file(receipt / name, data):
+            verify(f'rejected {case}', False, ['FAIL incomplete public evidence'])
+
+    for name in ('landscape', 'portrait', 'images'):
+        reject_evidence(name, f'missing {name}', None)
+        reject_evidence(name, f'empty {name}', b'')
+    for name, other in (('landscape', 'portrait'), ('portrait', 'landscape')):
+        reject_evidence(name, f'wrong {name} orientation', (receipt / other).read_bytes())
+        pages = (receipt / name).read_bytes()
+        reject_evidence(name, f'multiple {name} pages', re.sub(rb'(?m)^Pages: +1$', b'Pages: 2', pages))
+
+    listing = (receipt / 'images').read_bytes()
+    for kind in ('image', 'smask'):
+        row = next(line for line in listing.splitlines(keepends=True)
+                   if line.split()[2:3] == [kind.encode()])
+        reject_evidence('images', f'missing {kind} row', listing.replace(row, b'', 1))
+        reject_evidence('images', f'extra {kind} row', listing + row)
+
+    status = (receipt / 'status').read_bytes()
+    reject_evidence('status', 'skipped callbacks', status.replace(b'Running callbacks\n', b''))
+    reject_evidence('results', 'empty results', b'')
 
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -86,14 +116,8 @@ with tempfile.TemporaryDirectory() as tmp:
         return evidence
 
     def damage(path, data, status):
-        file = repo / path
-        original = file.read_bytes()
-        if data is None:
-            file.unlink()
-        else:
-            file.write_bytes(data)
-        reject(path, status)
-        file.write_bytes(original)
+        with damaged_file(repo / path, data):
+            reject(path, status)
 
     reject('missing Lazarus source', 'BLOCKED prerequisites', L=str(repo / 'absent'))
 

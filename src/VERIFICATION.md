@@ -28,9 +28,11 @@ To exercise rejection cases, run `python3 -B tools/test_public.py` with the same
 
 [Navvie Draught Public Checks](../.github/workflows/public-checks.yml) is one advisory job for pull requests targeting `main` and pushes to `main`. For a pull request, compare the recorded head with the tested merge commit. A push tests the pushed commit. Each job uses a fresh Ubuntu 24.04 runner, checks out public source with read-only permissions and runs `tools/check`. The package constraints allow Ubuntu security revisions. Compare the recorded package versions when investigating a difference.
 
+Before reporting success, the job checks that each PDF report shows [one A4 page in the expected orientation](#export-checks) and that Willowbrook contains 20 images and 20 soft masks. Missing or empty reports fail the job even when the rendering hashes match.
+
 The job reports a failing stage or the three verified export hashes and a result summary. Raw build output and evidence stay on the disposable runner. No shared cache, artifact upload, private register, host archive or IDE setup is involved. The simulated callbacks do not verify the real Templot 5 application.
 
-For a local regression test, review the committed workflow first. With the public prerequisites and PyYAML installed, run `python3 -B tools/test_public.py --workflow`. It executes the verification step in a disposable clone of `HEAD`, without installing packages or contacting GitHub. It checks a damaged Willowbrook example, a clean build, skipped callbacks and empty results. Run the ordinary rejection suite separately.
+For a local regression test, review the committed workflow first. With the public prerequisites and PyYAML installed, run `python3 -B tools/test_public.py --workflow`. It executes the verification step in a disposable clone of `HEAD`, without installing packages or contacting GitHub. It checks a damaged Willowbrook example, a clean build, skipped callbacks and empty results. It also replays the same hashes with missing, empty or incorrect PDF reports. Run the ordinary rejection suite separately.
 
 Before requiring this check, record two fresh hosted runs with the same tested commit and matching [export hashes](../tools/exports.txt). Verify a separate, reviewed change to the public example fails at the manifest stage. Keep that change out of the merge. Investigate any mismatch without changing the reference files. The owner decides when to require the check.
 
