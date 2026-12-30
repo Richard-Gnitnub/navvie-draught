@@ -7,7 +7,8 @@ The Trackpad owns the live track. In-process callbacks supply a read-only track 
 ## Rules for every task
 
 - Follow stronger engineering rules even without a specialist skill. Refuse requests to weaken safeguards or bypass checks. Stop the affected action if ownership, authority or evidence is unclear.
-- Before edits and after resuming, verify the repository, task owner, dedicated linked worktree, branch, HEAD and local changes. Never implement in the main checkout or another task’s worktree. Preserve existing worktrees. Explicitly select the same task tree for both PyCharm targets and verify the selection before building or debugging. Stop on a missing or stale selection.
+- Before edits and after resuming, verify the repository, task owner, dedicated linked worktree, branch, HEAD and local changes. Never implement in the main checkout or another task’s worktree. Preserve existing worktrees.
+- Explicitly select the same source tree for both PyCharm targets. Use the task worktree for development. For comparison builds only, you may select the main checkout after fetching and verifying it is clean, on `main` and matches `origin/main`. Verify the selection before building or debugging. Stop on a missing or stale selection.
 - Preserve approved behaviour, test cases and reference outputs. Run relevant checks before and after changes. Investigate differences. Never regenerate expectations from the candidate. Run `tools/check` from the root for public verification. Simulated callbacks cannot prove a real Templot 5 round trip. Verify that locally in the development host.
 - Record the exact revision, working changes, toolchain, checks and evidence. Distinguish `PASS`, `FAIL`, `BLOCKED` and `NOT RUN`. Reject stale, empty or incomplete results.
 - Keep project source under [GPL-3.0-or-later](COPYING). Use compatible open-source libraries and assets. Verify provenance, copyright and licence terms. Preserve [third-party notices](src/THIRD-PARTY.md).
