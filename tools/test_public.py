@@ -81,6 +81,8 @@ def test_workflow(repo, scratch):
                    if line.split()[2:3] == [kind.encode()])
         reject_evidence('images', f'missing {kind} row', listing.replace(row, b'', 1))
         reject_evidence('images', f'extra {kind} row', listing + row)
+        wrong_page = re.sub(rb'^ *1 ', b'2 ', row)
+        reject_evidence('images', f'{kind} on page 2', listing.replace(row, wrong_page, 1))
 
     status = (receipt / 'status').read_bytes()
     reject_evidence('status', 'skipped callbacks', status.replace(b'Running callbacks\n', b''))

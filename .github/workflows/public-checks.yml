@@ -86,8 +86,11 @@ jobs:
           done
           grep -Eq '^Page size: +842 x 595 pts( |$)' "$run/landscape"
           grep -Eq '^Page size: +595 x 842 pts( |$)' "$run/portrait"
-          awk '$3 == "image" {images++} $3 == "smask" {masks++}
-               END {exit (images != 20 || masks != 20)}' "$run/images"
+          awk '$3 == "image" || $3 == "smask" {
+                 if ($1 !~ /^1$/) wrong_page = 1
+                 count[$3]++
+               }
+               END {exit (wrong_page || count["image"] != 20 || count["smask"] != 20)}' "$run/images"
           cmp -s "$run/results" <(head -9 tools/results.txt)
           cmp -s "$run/no-host" <(tail -5 tools/results.txt)
           cmp -s "$run/exports" tools/exports.txt
