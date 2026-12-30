@@ -50,7 +50,6 @@ type
     procedure Changed(RepaintPage: Boolean = True);
     procedure CancelGesture;
     procedure FinishShape;
-    procedure CheckAddition(Obj: TJSONObject; var Bytes: Int64);
     procedure Add(Obj: TJSONObject);
     procedure SetPreview(Value: Boolean);
   protected
@@ -450,23 +449,65 @@ begin
   Changed;
 end;
 
+// Keep the live drawing and its selection intact until the complete edit fits.
+type
+  TDrawingEdit = class
+  private
+    FBoard: TSketchCanvas;
+  public
+    Doc: TJSONObject;
+    Items: TJSONArray;
+    Selection: TFPList;
+    constructor Create(Board: TSketchCanvas; KeepSelection: Boolean = True);
+    destructor Destroy; override;
+    procedure Commit;
+  end;
+
+constructor TDrawingEdit.Create(Board: TSketchCanvas; KeepSelection: Boolean);
+var I: Integer;
+begin
+  inherited Create;
+  FBoard := Board;
+  Doc := Board.Doc.Clone as TJSONObject;
+  Items := Doc.Arrays['items'];
+  Selection := TFPList.Create;
+  if KeepSelection then
+    for I:=0 to Board.SelectionCount-1 do
+      Selection.Add(Items[Board.Items.IndexOf(TJSONData(Board.FSelected[I]))]);
+end;
+
+destructor TDrawingEdit.Destroy;
+begin
+  Selection.Free;
+  Doc.Free;
+  inherited;
+end;
+
+procedure TDrawingEdit.Commit;
+begin
+  CheckDrawingSize(Length(Doc.AsJSON));
+  FBoard.Remember;
+  FBoard.FSelected.Free;
+  FBoard.FSelected := Selection;
+  Selection := nil;
+  FBoard.FDoc.Free;
+  FBoard.FDoc := Doc;
+  Doc := nil;
+end;
+
 procedure TSketchCanvas.UpdateTrack(Track: TJSONObject);
-var Candidate: TJSONObject;
+var Edit: TDrawingEdit;
 begin
   if FPreview then Exit;
-  Candidate := FDoc.Clone as TJSONObject;
+  Edit := TDrawingEdit.Create(Self,False);
   try
-    RefreshTrack(Candidate,Track);
-    Remember;
-    FSelected.Clear;
-    FDoc.Free;
-    FDoc := Candidate;
-    Candidate := nil;
-    CancelGesture;
-    Changed;
+    RefreshTrack(Edit.Doc,Track);
+    Edit.Commit;
   finally
-    Candidate.Free;
+    Edit.Free;
   end;
+  CancelGesture;
+  Changed;
 end;
 
 procedure TSketchCanvas.Reframe(W,H: Double);
@@ -478,6 +519,7 @@ var
   M: TSBMatrix;
   S,Factor,X,Y: Double;
   P: TPointF;
+  Edit: TDrawingEdit;
 begin
   if FPreview then Exit;
   CheckPage(W,H);
@@ -504,7 +546,6 @@ begin
     M := OffsetBy((W-Factor*(R.Left+R.Right))/2,(H-Factor*(R.Top+R.Bottom))/2);
     M.A := Factor;
     M.D := Factor;
-    for I:=0 to Items.Count-1 do CheckTransform(Compose(M,MatrixOf(Items.Objects[I])));
     if not Doc.Nulls['track'] then begin
       X := Placement.Floats[0]*Factor+M.TX;
       Y := Placement.Floats[1]*Factor+M.TY;
@@ -512,11 +553,19 @@ begin
       CheckPlacement(X,Y,S);
     end;
   end;
-  Remember;
-  Doc.Arrays['page'] := TJSONArray.Create([W,H]);
-  if R.Left<=R.Right then begin
-    for I:=0 to Items.Count-1 do TransformItem(Items.Objects[I],M);
-    if not Doc.Nulls['track'] then Doc.Arrays['placement'] := TJSONArray.Create([X,Y,S]);
+  Edit := TDrawingEdit.Create(Self);
+  try
+    Edit.Doc.Arrays['page'] := TJSONArray.Create([W,H]);
+    if R.Left<=R.Right then begin
+      for I:=0 to Edit.Items.Count-1 do begin
+        TransformItem(Edit.Items.Objects[I],M);
+        CheckTransform(MatrixOf(Edit.Items.Objects[I]));
+      end;
+      if not Doc.Nulls['track'] then Edit.Doc.Arrays['placement'] := TJSONArray.Create([X,Y,S]);
+    end;
+    Edit.Commit;
+  finally
+    Edit.Free;
   end;
   Fit;
 end;
@@ -529,12 +578,20 @@ begin
 end;
 
 procedure TSketchCanvas.Transform(const M: TSBMatrix);
-var I: Integer;
+var Edit: TDrawingEdit; I: Integer; Obj: TJSONObject;
 begin
   if FPreview or (SelectionCount=0) then Exit;
-  for I:=0 to SelectionCount-1 do CheckTransform(Compose(M,MatrixOf(TJSONObject(FSelected[I]))));
-  Remember;
-  for I:=0 to SelectionCount-1 do TransformItem(TJSONObject(FSelected[I]),M);
+  Edit := TDrawingEdit.Create(Self);
+  try
+    for I:=0 to Edit.Selection.Count-1 do begin
+      Obj := TJSONObject(Edit.Selection[I]);
+      TransformItem(Obj,M);
+      CheckTransform(MatrixOf(Obj));
+    end;
+    Edit.Commit;
+  finally
+    Edit.Free;
+  end;
   Changed;
 end;
 
@@ -544,25 +601,36 @@ begin
 end;
 
 procedure TSketchCanvas.SetValue(const Key: string; Value: TJSONData);
-var I: Integer;
+var Edit: TDrawingEdit; I: Integer;
 begin
+  Edit := nil;
   try
     if FPreview or (SelectionCount=0) then Exit;
-    Remember;
-    for I:=0 to SelectionCount-1 do TJSONObject(FSelected[I]).Elements[Key] := Value.Clone;
-    Changed;
+    Edit := TDrawingEdit.Create(Self);
+    for I:=0 to Edit.Selection.Count-1 do
+      TJSONObject(Edit.Selection[I]).Elements[Key] := Value.Clone;
+    Edit.Commit;
   finally
+    Edit.Free;
     Value.Free;
   end;
+  Changed;
 end;
 
 procedure TSketchCanvas.SetFontInfo(const Family: string; Size: Integer; Bold: Boolean);
+var Edit: TDrawingEdit; Obj: TJSONObject;
 begin
   if FPreview or (Selected=nil) or (Selected.Strings['kind']<>'text') then Exit;
-  Remember;
-  Selected.Strings['font'] := Family;
-  Selected.Integers['size'] := EnsureRange(Size,1,400);
-  Selected.Booleans['bold'] := Bold;
+  Edit := TDrawingEdit.Create(Self);
+  try
+    Obj := TJSONObject(Edit.Selection[0]);
+    Obj.Strings['font'] := Family;
+    Obj.Integers['size'] := EnsureRange(Size,1,400);
+    Obj.Booleans['bold'] := Bold;
+    Edit.Commit;
+  finally
+    Edit.Free;
+  end;
   Changed;
 end;
 
@@ -594,71 +662,54 @@ begin
   Result := True;
 end;
 
-procedure TSketchCanvas.CheckAddition(Obj: TJSONObject; var Bytes: Int64);
-begin
-  // AsJSON separates array elements with a comma and an optional space.
-  if Items.Count>0 then Inc(Bytes,1+Ord(not TJSONData.CompressedJSON));
-  Inc(Bytes,Length(Obj.AsJSON));
-  CheckDrawingSize(Bytes);
-end;
-
 procedure TSketchCanvas.Operate(Op: TOperation);
 var
   I,Posn: Integer;
   Picked,Members: TJSONArray;
   Obj,Child: TJSONObject;
   Below: Boolean;
-  Bytes: Int64;
+  Edit: TDrawingEdit;
   Total: TItemTotals;
 begin
   if FPreview or (SelectionCount=0) or ((Op=opGroup) and not CanGroup) then Exit;
   if (Op=opUngroup) and ((Selected=nil) or (Selected.Strings['kind']<>'group')) then Exit;
-  // Check the whole selection before extracting anything or discarding Redo.
-  Total := Default(TItemTotals);
-  case Op of
-    opGroup:
-      begin
-        Total.Count := 1;
-        for I:=0 to Items.Count-1 do
-          CheckItem(Items.Objects[I],Ord(FSelected.IndexOf(Items[I])>=0),Total,icStructure);
-      end;
-    opUngroup:
-      begin
-        Members := Selected.Arrays['items'];
-        for I:=0 to Members.Count-1 do
-          CheckTransform(Compose(MatrixOf(Selected),MatrixOf(Members.Objects[I])));
-      end;
+  // Deletion must remain available even if the remaining drawing is too large.
+  if Op=opDelete then begin
+    Remember;
+    for I:=Items.Count-1 downto 0 do
+      if FSelected.IndexOf(Items[I])>=0 then Items.Delete(I);
+    FSelected.Clear;
+    Changed;
+    Exit;
   end;
-  Picked := TJSONArray.Create;
+  Total := Default(TItemTotals);
+  if Op=opDuplicate then
+    for I:=0 to Items.Count-1 do CheckItem(Items.Objects[I],0,Total,icPictures);
+  Edit := TDrawingEdit.Create(Self,False);
+  Picked := nil;
   try
-    if Op=opDuplicate then begin
-      for I:=0 to Items.Count-1 do CheckItem(Items.Objects[I],0,Total,icPictures);
-      Bytes := Length(Doc.AsJSON);
-      for I:=0 to Items.Count-1 do
-        if FSelected.IndexOf(Items[I])>=0 then begin
-          Obj := Items.Objects[I].Clone as TJSONObject;
-          Picked.Add(Obj);
+    Picked := TJSONArray.Create;
+    Posn := Items.Count;
+    for I:=Items.Count-1 downto 0 do
+      if FSelected.IndexOf(Items[I])>=0 then begin
+        if Op=opDuplicate then Picked.Insert(0,Items[I].Clone)
+        else begin
+          Posn := I;
+          Picked.Insert(0,Edit.Items.Extract(I));
+        end;
+      end;
+    Below := Picked.Objects[0].Get('behind',False);
+    case Op of
+      opDuplicate:
+        for I:=0 to Picked.Count-1 do begin
+          Obj := Picked.Objects[I];
           TransformItem(Obj,OffsetBy(4,4));
           CheckTransform(MatrixOf(Obj));
           CheckItem(Obj,0,Total,icPictures);
-          CheckAddition(Obj,Bytes);
         end;
-    end;
-    Remember;
-    Posn := Items.Count;
-    if Op<>opDuplicate then
-      for I:=Items.Count-1 downto 0 do
-        if FSelected.IndexOf(Items[I])>=0 then begin
-          Posn := I;
-          Picked.Insert(0,Items.Extract(I));
-        end;
-    FSelected.Clear;
-    Below := Picked.Objects[0].Get('behind',False);
-    case Op of
-      opDelete: Picked.Clear;
       opFront,opBack:
         begin
-          if Op=opBack then Posn := 0 else Posn := Items.Count;
+          if Op=opBack then Posn := 0 else Posn := Edit.Items.Count;
           for I:=0 to Picked.Count-1 do Picked.Objects[I].Booleans['behind'] := Op=opBack;
         end;
       opGroup:
@@ -671,44 +722,49 @@ begin
           Obj := Picked.Objects[0];
           Members := Obj.Arrays['items'];
           while Members.Count>0 do begin
-            Child := Members.Extract(0) as TJSONObject;
+            Child := Members.Objects[0];
             TransformItem(Child,MatrixOf(Obj));
+            CheckTransform(MatrixOf(Child));
             Child.Booleans['behind'] := Below;
             Child.Floats['opacity'] := Obj.Get('opacity',1.0)*Child.Get('opacity',1.0);
-            Picked.Add(Child);
+            Picked.Add(Members.Extract(0));
           end;
           Picked.Delete(0);
         end;
     end;
     while Picked.Count>0 do begin
-      FSelected.Add(Picked[0]);
-      Items.Insert(Posn,Picked.Extract(0));
+      Edit.Selection.Add(Picked[0]);
+      Edit.Items.Insert(Posn,Picked.Extract(0));
       Inc(Posn);
     end;
+    if Op=opGroup then
+      for I:=0 to Edit.Items.Count-1 do CheckItem(Edit.Items.Objects[I],0,Total,icStructure);
+    Edit.Commit;
   finally
     Picked.Free;
+    Edit.Free;
   end;
   Changed;
 end;
 
 procedure TSketchCanvas.Add(Obj: TJSONObject);
-var Total: TItemTotals; I: Integer; Mode: TItemCheck; Bytes: Int64;
+var Total: TItemTotals; I: Integer; Mode: TItemCheck; Edit: TDrawingEdit;
 begin
+  Edit := nil;
   try
     Total := Default(TItemTotals);
     CheckItem(Obj,0,Total,icFull);
     if Total.Pixels>0 then Mode:=icPictures else Mode:=icStructure;
     for I:=0 to Items.Count-1 do CheckItem(Items.Objects[I],0,Total,Mode);
-    Bytes := Length(Doc.AsJSON);
-    CheckAddition(Obj,Bytes);
-    Remember;
-    Items.Add(Obj);
-  except
+    Edit := TDrawingEdit.Create(Self,False);
+    Edit.Selection.Add(Obj);
+    Edit.Items.Add(Obj);
+    Obj := nil;
+    Edit.Commit;
+  finally
+    Edit.Free;
     Obj.Free;
-    raise;
   end;
-  FSelected.Clear;
-  FSelected.Add(Obj);
   FDirty := True;
   Choose(stSelect);
 end;

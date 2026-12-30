@@ -135,12 +135,29 @@ const
   Line = '{"kind":"line","points":[[0,0],[1,0]]}';
   Picture = 'build/checks/large.png';
 type
-  TAttempt = (duplicate, group, ungroup, move, refit, pictureImport, drop);
+  TAttempt = (duplicate, group, ungroup, move, refit, pictureImport, drop,
+    bringFront, sendBack, setStyle, setFont, refreshPlan);
 var
   M: TSBMatrix;
-  Obj: TJSONObject;
+  Obj,Track: TJSONObject;
   I: Integer;
   Img: TPortableNetworkGraphic;
+  procedure FillSheet;
+  var Item: TJSONObject;
+  begin
+    // Keep both history stacks populated and the padding on a surviving child.
+    SelectAll;
+    SetValue('opacity',TJSONFloatNumber.Create(0.5));
+    Operate(opDuplicate);
+    Undo;
+    SelectAll;
+    Item := Items.Objects[0];
+    if Item.Strings['kind']='group' then Item := Item.Arrays['items'].Objects[0];
+    Item.Strings['padding'] := '';
+    Item.Strings['padding'] := StringOfChar('x',MaxDrawing-Length(Doc.AsJSON));
+    ValidateDrawing(Doc);
+    Assert((Length(Doc.AsJSON)=MaxDrawing) and (UndoStack.Count>0) and (RedoStack.Count>0));
+  end;
   procedure Reject(Attempt: TAttempt);
   var
     Before,Past,Future: string;
@@ -165,6 +182,11 @@ var
         refit: Reframe(120,84);
         pictureImport: PlacePicture(Picture);
         drop: DropScenery(Point(170,200));
+        bringFront: Operate(opFront);
+        sendBack: Operate(opBack);
+        setStyle: SetValue('fill',TJSONString.Create('#336699'));
+        setFont: SetFontInfo('DejaVu Sans',18,True);
+        refreshPlan: UpdateTrack(Track);
       end;
     except
       on E: EConvertError do Rejected := True;
@@ -228,6 +250,39 @@ begin
   Items.Add(GetJSON('{"kind":"line","points":[[0,0],[1,0]],"transform":[1,0,0,1,9999999,0]}'));
   SelectAll;
   Reject(duplicate); // The 4 mm copy offset would exceed the translation limit.
+
+  Replace(NewDrawing);
+  Items.Add(GetJSON(Line));
+  Items.Add(GetJSON(Line));
+  FillSheet;
+  Reject(group);
+  Reject(bringFront);
+  Reject(sendBack);
+  M := IdentityMatrix;
+  M.TX := 1;
+  Reject(move);
+  Reject(refit);
+  Reject(setStyle);
+  Track := GetJSON('{"version":1,"rails":[[[0,0],[100,0]]],"sleepers":[]}') as TJSONObject;
+  try
+    Reject(refreshPlan);
+  finally
+    Track.Free;
+  end;
+
+  Replace(NewDrawing);
+  Items.Add(GetJSON('{"kind":"group","items":['+Line+','+Line+']}'));
+  FillSheet;
+  Reject(ungroup);
+
+  Replace(NewDrawing);
+  Items.Add(GetJSON('{"kind":"text","points":[[0,0]],"font":"Sans","size":10,"text":"Halt"}'));
+  FillSheet;
+  Reject(setFont);
+  // An oversized drawing must still allow deletion to recover a saveable sheet.
+  Items.Add(GetJSON(Line));
+  Operate(opDelete);
+  Assert((Items.Count=1) and (Length(Doc.AsJSON)<MaxDrawing),'Deletion failed to recover the drawing');
 
   // Five copies occupy 60 megapixels. A sixth must never reach Undo.
   Replace(NewDrawing);
