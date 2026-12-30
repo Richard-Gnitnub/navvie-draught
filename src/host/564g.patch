@@ -1,0 +1,284 @@
+--- a/pad_unit.pas
++++ b/pad_unit.pas
+@@ -5160,4 +5160,5 @@
+ uses
+
++  fpjson, sbwindow,
+   ShellAPI, Math, Printers, FileCtrl, Process, IniFiles,
+
+@@ -5744,80 +5745,5 @@
+ //______________________________________________________________________________
+
+-procedure sketchboard_swap;        // save a BOX trackplan for the sketchboard   562a
+-
+-var
+-  swap_str,t2_str:string;
+-
+-  data_list:TStringList;
+-
+-  sb_process:TProcess;
+-
+-begin
+-  DeleteFile(exe_str+'internal\sb_done.txt');    // init flag all done
+-
+-  if keeps_list.Count<1      // add the control template if box empty
+-     then begin
+-            cancel_adjusts(False);
+-            pad_form.store_and_background_menu_entry.Click;
+-          end;
+-
+-  save_box(0,0,0,exe_str+'internal\sb_swap.sbk');  // save current BOX file for sketchboard
+-
+-  data_list:=TStringList.Create;
+-  data_list.Clear;
+-
+-  data_list.Add(IntToStr(paper_colour));    // for return sketchboard background
+-
+-  data_list.SaveToFile(exe_str+'internal\sb_swap_data.txt');
+-  data_list.Free;
+-
+-     // background shapes ...
+-
+-  swap_str:=exe_str+'internal\sb_swap.bgs3';
+-
+-  DeleteFile(swap_str);   // remove previous if any
+-
+-  if bgnd_form.bgnd_shapes_listbox.Items.Count>0
+-     then begin
+-            if save_all_shapes_to_file(swap_str,0,control_room_form.bgs3_readable_menu_entry.Checked)=False    // readable/compact XML format
+-               then begin
+-                      show_modal_message('error1: Sorry, unable to send background shapes to the sketchboard.');
+-                      EXIT;
+-                    end;
+-            try
+-              repeat
+-                Application.ProcessMessages;
+-              until FileExists(swap_str)=True;
+-            except
+-              show_modal_message('error2: Sorry, unable to send background shapes to the sketchboard.');
+-              EXIT;
+-            end;
+-          end;
+-
+-  t2_str:=exe_str+'sketchboard.exe';
+-
+-  sb_process:=TProcess.Create(nil);
+-  try
+-    sb_process.Executable:=t2_str;
+-    sb_process.Options:=[poWaitOnExit];  // blocks until the sketchboard closes
+-    try
+-      sb_process.Execute;
+-    except
+-      show_modal_message('error: Sorry, unable to start the sketchboard');
+-    end;
+-
+-  finally
+-    sb_process.Free;
+-  end;
+-
+-  show_and_redraw(True,False); // no rollback.
+-end;
+-//______________________________________________________________________________
+-
+-procedure Tpad_form.sketchboard_buttonClick(Sender: TObject);
+-
+-begin
+-  sketchboard_swap;
+-end;
++{$I open_sketchboard.inc}
+ //______________________________________________________________________________
+
+@@ -9839,20 +9765,4 @@
+ //______________________________________________________________________________
+
+-procedure Tpad_form.sb_show_hide_items_on_pad_menu_entryClick(Sender: TObject);   // 562a
+-
+-begin
+-  sb_show_hide_items_on_pad_menu_entry.Checked:= NOT sb_show_hide_items_on_pad_menu_entry.Checked;
+-
+-  if (sb_show_hide_items_on_pad_menu_entry.Checked=True) and (FileExists(exe_str+'internal\sb_swap_back.bmp')=False)
+-     then begin
+-            if alert(3,'php/500    show  sketchboard  items',
+-                    'To use the sketchboard and show sketchboard items on the trackpad, click `0show  sketchboard`1 below.',
+-                    '','','','','cancel','show  sketchboard',0)=6
+-               then sketchboard_button.Click;
+-          end;
+-  show_and_redraw(True,False); // no rollback.
+-end;
+-//______________________________________________________________________________
+-
+ procedure Tpad_form.carrot_wing_rails_menu_entryClick(Sender: TObject);   // 557a
+
+@@ -14860,6 +14770,4 @@
+   if Sender=pad_menu
+      then begin
+-            sb_show_hide_items_on_pad_menu_entry.Enabled:=FileExists(exe_str+'internal\sb_done.txt');  // 562a
+-
+             case show_margins of
+
+--- a/pad_unit.lfm
++++ b/pad_unit.lfm
+@@ -8794,5 +8794,4 @@
+       object sb_show_hide_items_on_pad_menu_entry: TMenuItem
+         Caption = 'sho&w / hide  sketchboard  items  on  trackpad        Alt+End'
+-        Enabled = False
+         GroupIndex = 52
+         OnClick = sb_show_hide_items_on_pad_menu_entryClick
+--- a/grid_unit.pas
++++ b/grid_unit.pas
+@@ -293,4 +293,5 @@
+
+ uses
++  sbwindow,
+   control_room, pad_unit, bgnd_unit, bgkeeps_unit, math_unit, math, preview_unit,
+   colour_unit, help_sheet, shove_timber, keep_select, print_settings_unit,
+@@ -4066,75 +4067,7 @@
+ procedure draw_dtp_items_on_pad(on_canvas:TCanvas);    // add sketchboard items    562a
+
+-var
+-  dest_rect:Trect;
+-
+-  dtp_left,dtp_top,dtp_width,dtp_height:extended;
+-
+-  swap_bitmap:Tbitmap;
+-
+-  data_list:TStringList;
+-
+-  swap_resolution_dpmm:extended;
+-
+-  sb_dtp_rect_right:integer;
+-  sb_dtp_rect_bottom:integer;
+-
+-  stretch_factor_wide:extended;
+-  stretch_factor_high:extended;
+-
+-  model_ruler_x_offset:extended;
+-  model_ruler_y_offset:extended;
+-
+-  sb_fx:extended;
+-  sb_fy:extended;
+-
+-  sb_onpad_y_offset:extended;
+-  sb_onpad_x_offset:extended;
+-
+-  sb_model_width_mm,sb_model_height_mm:extended;
+-
+-begin
+-  if FileExists(exe_str+'internal\sb_done.txt')=False then EXIT;       // sketchboard.exe success ?
+-
+-  if FileExists(exe_str+'internal\sb_swap_back.bmp')=False then EXIT;  // BMP file returned from sketchboard.exe ?
+-
+-  if FileExists(exe_str+'internal\sb_swap_back.txt')=False then EXIT;  // TXT file returned from sketchboard.exe ?
+-
+-  data_list:=TStringList.Create;
+-
+-  data_list.LoadFromFile(exe_str+'internal\sb_swap_back.txt');
+-
+-  swap_resolution_dpmm:=StrToFloat(data_list.Strings[0]);
+-
+-  sb_model_width_mm:=StrToFloat(data_list.Strings[1]);          // page model size mm ..
+-  sb_model_height_mm:=StrToFloat(data_list.Strings[2]);
+-
+-  stretch_factor_wide:=StrToFloat(data_list.Strings[3]);      // ratio between page ruler and model ruler
+-  stretch_factor_high:=StrToFloat(data_list.Strings[4]);
+-
+-  model_ruler_x_offset:=StrToFloat(data_list.Strings[5]);
+-  model_ruler_y_offset:=StrToFloat(data_list.Strings[6]);
+-
+-  sb_fx:=StrToFloat(data_list.Strings[7]);
+-  sb_fy:=StrToFloat(data_list.Strings[8]);
+-
+-  sb_onpad_y_offset:=StrToFloat(data_list.Strings[9]);
+-  sb_onpad_x_offset:=StrToFloat(data_list.Strings[10]);
+-
+-  data_list.Free;
+-
+-  swap_bitmap:=Tbitmap.Create;
+-
+-  swap_bitmap.LoadFromFile(exe_str+'internal\sb_swap_back.bmp');
+-
+-  dest_rect.Left:=Round(ex-gx+sb_onpad_x_offset*fx);
+-  dest_rect.Right:=dest_rect.Left+Round(sb_model_width_mm*fx);
+-
+-  dest_rect.Top:=Round(by-gy-sb_onpad_y_offset*fy);
+-  dest_rect.Bottom:=dest_rect.Top-Round(sb_model_height_mm*fy);
+-
+-  on_canvas.StretchDraw(dest_rect,swap_bitmap);
+-
+-  swap_bitmap.Free;
++begin
++  // The trackpad already supplies signed pixels per model mm (fy is negative).
++  sbwindow.DrawTrackpadArtwork(on_canvas, ex-gx, by-gy, fx, fy);
+ end;
+ //______________________________________________________________________________
+--- a/math_unit.pas
++++ b/math_unit.pas
+@@ -43877,5 +43877,5 @@
+
+ var
+-  address:integer;
++  address:PtrUInt;
+   pint:^integer;     // pointer to integer.
+
+@@ -43890,5 +43890,5 @@
+           end;
+
+-  address:=Integer(p)+(index+1)*int_size;  // +1 because data starts at the second slot.
++  address:=PtrUInt(p)+(index+1)*int_size;  // +1 because data starts at the second slot.
+   pint:=Pointer(address);
+   RESULT:=pint^;                   // return integer data from this address.
+@@ -43899,5 +43899,5 @@
+
+ var
+-  address:integer;
++  address:PtrUInt;
+   pint:^integer;     // pointer to integer.
+
+@@ -43907,5 +43907,5 @@
+   if (index<0) or (index>pint^) then run_error(194);     // max index is at first slot.
+
+-  address:=Integer(p)+(index+1)*int_size;  // +1 because data starts at the second slot.
++  address:=PtrUInt(p)+(index+1)*int_size;  // +1 because data starts at the second slot.
+   pint:=Pointer(address);
+   pint^:=d;                                // write integer at this address.
+--- a/control_room.pas
++++ b/control_room.pas
+@@ -806,4 +806,5 @@
+
+ uses
++  sbwindow,
+   ShellAPI, Math, Clipbrd, Printers,
+   ActiveX,  // IMalloc
+@@ -2966,4 +2967,9 @@
+      else CanClose:=quit_alert_done;                 // abnormal quit, or he cancelled in quit_alert.
+
++  if quit_code=3 then begin
++    if CanClose then CanClose:=sbwindow.CanCloseSketchboard;
++    quit_alert_done:=CanClose;  // Trackpad reads this flag when the main form returns.
++  end;
++
+   if CanClose=True
+      then begin
+--- a/OpenTemplot2026_564.lpi
++++ b/OpenTemplot2026_564.lpi
+@@ -39,5 +39,5 @@
+           <SearchPaths>
+             <IncludeFiles Value="$(ProjOutDir)"/>
+-            <OtherUnitFiles Value="synapse_units"/>
++            <OtherUnitFiles Value="synapse_units;$(LazarusDir)\components\aggpas\src"/>
+             <UnitOutputDirectory Value="lib\$(TargetCPU)-$(TargetOS)"/>
+           </SearchPaths>
+@@ -85,5 +85,5 @@
+           <SearchPaths>
+             <IncludeFiles Value="$(ProjOutDir)"/>
+-            <OtherUnitFiles Value="synapse_units"/>
++            <OtherUnitFiles Value="synapse_units;$(LazarusDir)\components\aggpas\src"/>
+             <UnitOutputDirectory Value="lib\$(TargetCPU)-$(TargetOS)"/>
+           </SearchPaths>
+@@ -689,5 +689,5 @@
+     <SearchPaths>
+       <IncludeFiles Value="$(ProjOutDir)"/>
+-      <OtherUnitFiles Value="SYNAPSE_UNITS"/>
++      <OtherUnitFiles Value="SYNAPSE_UNITS;$(LazarusDir)\components\aggpas\src"/>
+       <UnitOutputDirectory Value="lib\$(TargetCPU)-$(TargetOS)"/>
+     </SearchPaths>

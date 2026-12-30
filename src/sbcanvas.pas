@@ -1,0 +1,1020 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+unit sbcanvas;
+{$mode objfpc}{$H+}{$B-}
+
+interface
+
+uses Classes, SysUtils, Types, Graphics, Controls, fpjson, sbmodel, sbassets;
+
+type
+  TTool = (stSelect, stPan, stLine, stCurve, stRect, stEllipse, stPolygon, stText);
+  TOperation = (opDuplicate, opDelete, opFront, opBack, opGroup, opUngroup);
+  TDrawStyle = (dsPlain,dsMeadow,dsPasture,dsField,dsYard,dsPlatform,dsWater,
+    dsRoad,dsHedge,dsLeader,dsTitle,dsLabel,dsNote);
+  TGesture = (gsNone, gsPan, gsDraw, gsMove, gsResize, gsRotate);
+  TLabelPrompt = function(var Value: string): Boolean of object;
+
+  TSketchCanvas = class(TCustomControl)
+  private
+    FDoc: TJSONObject;
+    FStamp: TJSONObject;
+    FKind: TScenery;
+    FStyle: TDrawStyle;
+    FRevision: QWord;
+    FBuffer: TBitmap;
+    FDirty, FPreview: Boolean;
+    FSaved: string;
+    FUndo, FRedo: TStringList;
+    FSelected: TFPList;
+    FTool: TTool;
+    FGesture: TGesture;
+    FZoom: Double;
+    FPan, FOrigin, FLast: TPoint;
+    FAnchor: TPointF;
+    FPoints: TJSONArray;
+    FChange: TNotifyEvent;
+    FEditLabel: TLabelPrompt;
+    function GetPlacing: Boolean;
+    function OnPaper(P: TPoint): Boolean;
+    function DrawingScale: Double;
+    function GetItems: TJSONArray;
+    function GetModified: Boolean;
+    function GetSelection: TJSONObject;
+    function GetCount: Integer;
+    function View: TSBMatrix;
+    function ToPage(P: TPoint): TPointF;
+    function Hit(P: TPointF): TJSONObject;
+    function DragMatrix: TSBMatrix;
+    procedure Push(Stack: TStringList);
+    procedure Remember;
+    procedure Changed(RepaintPage: Boolean = True);
+    procedure CancelGesture;
+    procedure FinishShape;
+    procedure Add(Obj: TJSONObject);
+    procedure SetPreview(Value: Boolean);
+  protected
+    procedure Paint; override;
+    procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X,Y: Integer); override;
+    procedure MouseMove(Shift: TShiftState; X,Y: Integer); override;
+    procedure MouseLeave; override;
+    procedure MouseUp(Button: TMouseButton; Shift: TShiftState; X,Y: Integer); override;
+    procedure DblClick; override;
+    procedure KeyDown(var Key: Word; Shift: TShiftState); override;
+    function DoMouseWheel(Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint): Boolean; override;
+  public
+    constructor Create(AOwner: TComponent); override;
+    destructor Destroy; override;
+    procedure Replace(NewDoc: TJSONObject);
+    procedure MarkSaved;
+    procedure UpdateTrack(Track: TJSONObject);
+    procedure Choose(Value: TTool);
+    procedure SelectAll;
+    procedure ClearSelection;
+    procedure Fit;
+    procedure Reframe(W,H: Double);
+    procedure ZoomBy(Factor: Double; Centre: TPoint);
+    procedure Undo(Redo: Boolean = False);
+    procedure Operate(Op: TOperation);
+    procedure Transform(const M: TSBMatrix);
+    procedure Rotate(Degrees: Double);
+    procedure SetValue(const Key: string; Value: TJSONData);
+    procedure SetFontInfo(const Family: string; Size: Integer; Bold: Boolean);
+    procedure EditLettering(Sender: TObject);
+    procedure PlacePicture(const FileName: string);
+    procedure PickScenery(Kind: TScenery);
+    procedure HoverScenery(P: TPoint);
+    procedure DropScenery(P: TPoint);
+    property Placing: Boolean read GetPlacing;
+    property DrawStyle: TDrawStyle read FStyle write FStyle;
+    function SelectionBounds: TRectF;
+    function CanGroup: Boolean;
+    property Doc: TJSONObject read FDoc;
+    property Revision: QWord read FRevision;
+    property Items: TJSONArray read GetItems;
+    property Selected: TJSONObject read GetSelection;
+    property SelectionCount: Integer read GetCount;
+    property Modified: Boolean read GetModified;
+    property Tool: TTool read FTool;
+    property Zoom: Double read FZoom;
+    property Preview: Boolean read FPreview write SetPreview;
+    property OnChange: TNotifyEvent read FChange write FChange;
+    property OnEditLabel: TLabelPrompt read FEditLabel write FEditLabel;
+    property UndoStack: TStringList read FUndo;
+    property RedoStack: TStringList read FRedo;
+  end;
+
+const
+  StyleInk: array[TDrawStyle] of string = ('#233d43','#edf1df','#d8e6cb','#f2e9c8',
+    '#e3d6bc','#ccb799','#bedfe6','#fff5de','#8ca77a','#174348','#143e40','#164247','#4b6962');
+
+implementation
+
+uses Math, LCLType, sbpaint;
+
+const
+  Kinds: array[TTool] of string = ('select','pan','line','curve','rect','ellipse','polygon','text');
+  Accent = $00777B00;
+
+function XY(X,Y: Double): TPointF;
+begin
+  Result.X := X;
+  Result.Y := Y;
+end;
+
+function Pair(P: TPointF): TJSONArray;
+begin
+  Result := TJSONArray.Create([P.X,P.Y]);
+end;
+
+function Pt(A: TJSONArray; I: Integer): TPointF;
+begin
+  Result := XY(A.Arrays[I].Floats[0], A.Arrays[I].Floats[1]);
+end;
+
+function Map(const M: TSBMatrix; P: TPointF): TPointF;
+begin
+  Result := XY(M.A*P.X + M.C*P.Y + M.TX, M.B*P.X + M.D*P.Y + M.TY);
+end;
+
+function Pixel(const M: TSBMatrix; P: TPointF): TPoint;
+var Q: TPointF;
+begin
+  Q := Map(M,P);
+  Result := Point(Round(EnsureRange(Q.X,-1e8,1e8)),Round(EnsureRange(Q.Y,-1e8,1e8)));
+end;
+
+function OffsetBy(X,Y: Double): TSBMatrix;
+begin
+  Result := IdentityMatrix;
+  Result.TX := X;
+  Result.TY := Y;
+end;
+
+function Pivot(Anchor: TPointF; Angle,SX,SY: Double): TSBMatrix;
+begin
+  Result.A := Cos(Angle)*SX;
+  Result.B := Sin(Angle)*SX;
+  Result.C := -Sin(Angle)*SY;
+  Result.D := Cos(Angle)*SY;
+  Result.TX := Anchor.X - Result.A*Anchor.X - Result.C*Anchor.Y;
+  Result.TY := Anchor.Y - Result.B*Anchor.X - Result.D*Anchor.Y;
+end;
+
+function Corner(const R: TRectF; I: Integer): TPointF;
+begin
+  case I of
+    0: Result := R.TopLeft;
+    1: Result := XY(R.Right,R.Top);
+    2: Result := R.BottomRight;
+    3: Result := XY(R.Left,R.Bottom);
+    else Result := (R.TopLeft + R.BottomRight)*0.5;
+  end;
+end;
+
+function EmptyBox: TRectF;
+begin
+  Result.TopLeft := XY(1e30,1e30);
+  Result.BottomRight := XY(-1e30,-1e30);
+end;
+
+procedure IncludePoint(var R: TRectF; P: TPointF);
+begin
+  R.Left := Min(R.Left,P.X);
+  R.Top := Min(R.Top,P.Y);
+  R.Right := Max(R.Right,P.X);
+  R.Bottom := Max(R.Bottom,P.Y);
+end;
+
+function CurveAt(A,B,C: TPointF; T: Single): TPointF;
+begin
+  Result := A*Sqr(1-T) + B*(2*T*(1-T)) + C*Sqr(T);
+end;
+
+procedure IncludeItem(var Bounds: TRectF; Obj: TJSONObject; const Outer: TSBMatrix);
+var
+  M: TSBMatrix;
+  K: string;
+  List: TJSONArray;
+  I: Integer;
+  R: TRectF;
+  WH: TPoint;
+begin
+  M := Compose(Outer,MatrixOf(Obj));
+  K := Obj.Strings['kind'];
+  if K='group' then begin
+    List := Obj.Arrays['items'];
+    for I:=0 to List.Count-1 do IncludeItem(Bounds,List.Objects[I],M);
+    Exit;
+  end;
+  List := Obj.Arrays['points'];
+  if K='curve' then begin
+    for I:=0 to 32 do IncludePoint(Bounds,Map(M,CurveAt(Pt(List,0),Pt(List,1),Pt(List,2),I/32)));
+  end else if (K='polygon') or (K='line') then begin
+    for I:=0 to List.Count-1 do IncludePoint(Bounds,Map(M,Pt(List,I)));
+  end else begin
+    R.TopLeft := Pt(List,0);
+    if K='text' then begin
+      WH := LabelSize(Obj);
+      R.BottomRight := R.TopLeft + XY(WH.X/100,WH.Y/100);
+    end else R.BottomRight := Pt(List,1);
+    for I:=0 to 3 do IncludePoint(Bounds,Map(M,Corner(R,I)));
+  end;
+end;
+
+function NearSegment(P,A,B: TPointF; Tolerance: Double): Boolean;
+var D: TPointF; T: Double;
+begin
+  D := B-A;
+  T := EnsureRange(((P-A)*D) / Max(1e-12,D*D),0.0,1.0);
+  Result := P.Distance(A+D*Single(T)) <= Tolerance;
+end;
+
+function Matches(Obj: TJSONObject; P: TPointF; Tol: Double): Boolean;
+var
+  K: string;
+  M: TSBMatrix;
+  A: TJSONArray;
+  V,W,Q: TPointF;
+  I: Integer;
+  D: Double;
+  R: TRectF;
+  Filled: Boolean;
+begin
+  K := Obj.Strings['kind'];
+  M := MatrixOf(Obj);
+  D := M.A*M.D-M.B*M.C;
+  if Abs(D)<1e-12 then Exit(False);
+  Q := P-XY(M.TX,M.TY);
+  P := XY((M.D*Q.X-M.C*Q.Y)/D,(M.A*Q.Y-M.B*Q.X)/D);
+  Tol := Tol / Sqrt(Abs(D));
+  if K='group' then begin
+    A := Obj.Arrays['items'];
+    for I:=A.Count-1 downto 0 do if Matches(A.Objects[I],P,Tol) then Exit(True);
+    Exit(False);
+  end;
+  A := Obj.Arrays['points'];
+  V := Pt(A,0);
+  if K='text' then begin
+    with LabelSize(Obj) do
+      Result := InRange(P.X,V.X,V.X+X/100) and InRange(P.Y,V.Y,V.Y+Y/100);
+    Exit;
+  end;
+  Tol := Max(Tol,Obj.Get('width',0.3)/2);
+  W := Pt(A,1);
+  if K='line' then Exit(NearSegment(P,V,W,Tol));
+  if K='curve' then begin
+    for I:=1 to 32 do begin
+      Q := CurveAt(Pt(A,0),W,Pt(A,2),I/32);
+      if NearSegment(P,V,Q,Tol) then Exit(True);
+      V := Q;
+    end;
+    Exit(False);
+  end;
+  Filled := (K='image') or (Obj.Get('fill','none')<>'none');
+  if K='polygon' then begin
+    Result := False;
+    V := Pt(A,A.Count-1);
+    for I:=0 to A.Count-1 do begin
+      W := Pt(A,I);
+      if NearSegment(P,V,W,Tol) then Exit(True);
+      if Filled and ((V.Y>P.Y)<>(W.Y>P.Y)) and
+         (P.X<V.X+(W.X-V.X)*(P.Y-V.Y)/(W.Y-V.Y)) then Result := not Result;
+      V := W;
+    end;
+    Exit;
+  end;
+  R := EmptyBox;
+  IncludePoint(R,V);
+  IncludePoint(R,W);
+  if K='ellipse' then begin
+    Q := P-Corner(R,4);
+    D := Hypot(Q.X/Max(0.001,R.Width/2), Q.Y/Max(0.001,R.Height/2));
+    Exit((Filled and (D<=1)) or (Abs(D-1)*Min(R.Width,R.Height)/2<=Tol));
+  end;
+  Result := InRange(P.X,R.Left-Tol,R.Right+Tol) and InRange(P.Y,R.Top-Tol,R.Bottom+Tol)
+    and (Filled or (Min(P.X-R.Left,R.Right-P.X)<=Tol) or (Min(P.Y-R.Top,R.Bottom-P.Y)<=Tol));
+end;
+
+constructor TSketchCanvas.Create(AOwner: TComponent);
+begin
+  inherited;
+  ControlStyle := ControlStyle+[csOpaque,csDoubleClicks,csCaptureMouse];
+  TabStop := True;
+  FBuffer := TBitmap.Create;
+  FSelected := TFPList.Create;
+  FUndo := TStringList.Create;
+  FRedo := TStringList.Create;
+  FPoints := TJSONArray.Create;
+  Replace(NewDrawing);
+end;
+
+destructor TSketchCanvas.Destroy;
+begin
+  FStamp.Free;
+  FPoints.Free;
+  FUndo.Free;
+  FRedo.Free;
+  FSelected.Free;
+  FBuffer.Free;
+  FDoc.Free;
+  inherited;
+end;
+
+function TSketchCanvas.GetItems: TJSONArray;
+begin
+  Result := FDoc.Arrays['items'];
+end;
+
+function TSketchCanvas.GetSelection: TJSONObject;
+begin
+  if FSelected.Count=1 then Result := TJSONObject(FSelected[0]) else Result := nil;
+end;
+
+function TSketchCanvas.GetCount: Integer;
+begin
+  Result := FSelected.Count;
+end;
+
+function TSketchCanvas.GetModified: Boolean;
+begin
+  Result := FSaved<>FDoc.FormatJSON(AsCompressedJSON);
+end;
+
+procedure TSketchCanvas.Changed(RepaintPage: Boolean);
+begin
+  if RepaintPage then FDirty := True;
+  Invalidate;
+  if Assigned(FChange) then FChange(Self);
+end;
+
+procedure TSketchCanvas.MarkSaved;
+begin
+  FSaved := FDoc.FormatJSON(AsCompressedJSON);
+  Changed(False);
+end;
+
+procedure TSketchCanvas.Replace(NewDoc: TJSONObject);
+begin
+  FDoc.Free;
+  FDoc := NewDoc;
+  Inc(FRevision);
+  FSelected.Clear;
+  FUndo.Clear;
+  FRedo.Clear;
+  CancelGesture;
+  FTool := stSelect;
+  FPreview := False;
+  Cursor := crDefault;
+  FSaved := FDoc.FormatJSON(AsCompressedJSON);
+  Fit;
+end;
+
+procedure TSketchCanvas.Push(Stack: TStringList);
+var I,J: Integer; Bytes: Int64;
+begin
+  Stack.Add(FDoc.FormatJSON(AsCompressedJSON));
+  Bytes := 0;
+  for I:=Stack.Count-1 downto 0 do begin
+    Inc(Bytes,Length(Stack[I]));
+    if (Stack.Count-I>80) or (Bytes>64*1024*1024) then begin
+      for J:=0 to Min(I,Stack.Count-2) do Stack.Delete(0);
+      Break;
+    end;
+  end;
+end;
+
+procedure TSketchCanvas.Remember;
+begin
+  Push(FUndo);
+  Inc(FRevision);
+  FRedo.Clear;
+end;
+
+procedure TSketchCanvas.Undo(Redo: Boolean);
+var Source,Dest: TStringList; Previous: TJSONObject;
+begin
+  if FPreview then Exit;
+  if Redo then begin Source:=FRedo; Dest:=FUndo; end
+  else begin Source:=FUndo; Dest:=FRedo; end;
+  if Source.Count=0 then Exit;
+  Previous := ParseDrawing(Source[Source.Count-1]);
+  Push(Dest);
+  Source.Delete(Source.Count-1);
+  FSelected.Clear;
+  FDoc.Free;
+  FDoc := Previous;
+  Inc(FRevision);
+  CancelGesture;
+  FTool := stSelect;
+  Cursor := crDefault;
+  Changed;
+end;
+
+procedure TSketchCanvas.UpdateTrack(Track: TJSONObject);
+var Candidate: TJSONObject;
+begin
+  if FPreview then Exit;
+  Candidate := FDoc.Clone as TJSONObject;
+  try
+    RefreshTrack(Candidate,Track);
+    Remember;
+    FSelected.Clear;
+    FDoc.Free;
+    FDoc := Candidate;
+    Candidate := nil;
+    CancelGesture;
+    Changed;
+  finally
+    Candidate.Free;
+  end;
+end;
+
+procedure TSketchCanvas.Reframe(W,H: Double);
+var
+  R: TRectF;
+  I,J,K: Integer;
+  Lines,Line,Placement: TJSONArray;
+  Track: TJSONObject;
+  M: TSBMatrix;
+  S,Factor: Double;
+  P: TPointF;
+begin
+  if FPreview then Exit;
+  R := EmptyBox;
+  for I:=0 to Items.Count-1 do IncludeItem(R,Items.Objects[I],IdentityMatrix);
+  Placement := Doc.Arrays['placement'];
+  S := Placement.Floats[2];
+  if not Doc.Nulls['track'] then begin
+    Track := Doc.Objects['track'];
+    for K:=0 to 1 do begin
+      if K=0 then Lines := Track.Arrays['rails'] else Lines := Track.Arrays['sleepers'];
+      for I:=0 to Lines.Count-1 do begin
+        Line := Lines.Arrays[I];
+        for J:=0 to Line.Count-1 do begin
+          P := Pt(Line,J);
+          IncludePoint(R,XY(Placement.Floats[0]+P.X*S/100,Placement.Floats[1]-P.Y*S/100));
+        end;
+      end;
+    end;
+  end;
+  Remember;
+  Doc.Arrays['page'] := TJSONArray.Create([W,H]);
+  if R.Left<=R.Right then begin
+    Factor := Min((W-20)/Max(1,R.Width),(H-20)/Max(1,R.Height));
+    if not Doc.Nulls['track'] then Factor := Min(Factor,100/S);
+    M := OffsetBy((W-Factor*(R.Left+R.Right))/2,(H-Factor*(R.Top+R.Bottom))/2);
+    M.A := Factor;
+    M.D := Factor;
+    for I:=0 to Items.Count-1 do TransformItem(Items.Objects[I],M);
+    if not Doc.Nulls['track'] then
+      Doc.Arrays['placement'] := TJSONArray.Create([Placement.Floats[0]*Factor+M.TX,
+        Placement.Floats[1]*Factor+M.TY,S*Factor]);
+  end;
+  Fit;
+end;
+
+function TSketchCanvas.SelectionBounds: TRectF;
+var I: Integer;
+begin
+  Result := EmptyBox;
+  for I:=0 to SelectionCount-1 do IncludeItem(Result,TJSONObject(FSelected[I]),IdentityMatrix);
+end;
+
+procedure TSketchCanvas.Transform(const M: TSBMatrix);
+var I: Integer;
+begin
+  if FPreview or (SelectionCount=0) then Exit;
+  Remember;
+  for I:=0 to SelectionCount-1 do TransformItem(TJSONObject(FSelected[I]),M);
+  Changed;
+end;
+
+procedure TSketchCanvas.Rotate(Degrees: Double);
+begin
+  Transform(Pivot(Corner(SelectionBounds,4),DegToRad(Degrees),1,1));
+end;
+
+procedure TSketchCanvas.SetValue(const Key: string; Value: TJSONData);
+var I: Integer;
+begin
+  try
+    if FPreview or (SelectionCount=0) then Exit;
+    Remember;
+    for I:=0 to SelectionCount-1 do TJSONObject(FSelected[I]).Elements[Key] := Value.Clone;
+    Changed;
+  finally
+    Value.Free;
+  end;
+end;
+
+procedure TSketchCanvas.SetFontInfo(const Family: string; Size: Integer; Bold: Boolean);
+begin
+  if FPreview or (Selected=nil) or (Selected.Strings['kind']<>'text') then Exit;
+  Remember;
+  Selected.Strings['font'] := Family;
+  Selected.Integers['size'] := EnsureRange(Size,1,400);
+  Selected.Booleans['bold'] := Bold;
+  Changed;
+end;
+
+procedure TSketchCanvas.EditLettering(Sender: TObject);
+var S: string;
+begin
+  if FPreview or (Selected=nil) or (Selected.Strings['kind']<>'text') or not Assigned(FEditLabel) then Exit;
+  S := Selected.Strings['text'];
+  if FEditLabel(S) and (S<>Selected.Strings['text']) then SetValue('text',TJSONString.Create(S));
+  if CanFocus then SetFocus;
+end;
+
+procedure TSketchCanvas.SelectAll;
+var I: Integer;
+begin
+  if FPreview then Exit;
+  FSelected.Clear;
+  for I:=0 to Items.Count-1 do FSelected.Add(Items[I]);
+  Choose(stSelect);
+end;
+
+function TSketchCanvas.CanGroup: Boolean;
+var I: Integer; Behind: Boolean;
+begin
+  if SelectionCount<2 then Exit(False);
+  Behind := TJSONObject(FSelected[0]).Get('behind',False);
+  for I:=1 to SelectionCount-1 do
+    if TJSONObject(FSelected[I]).Get('behind',False)<>Behind then Exit(False);
+  Result := True;
+end;
+
+procedure TSketchCanvas.Operate(Op: TOperation);
+var
+  I,Posn: Integer;
+  Picked,Members: TJSONArray;
+  Obj,Child: TJSONObject;
+  Below: Boolean;
+begin
+  if FPreview or (SelectionCount=0) or ((Op=opGroup) and not CanGroup) then Exit;
+  if (Op=opUngroup) and ((Selected=nil) or (Selected.Strings['kind']<>'group')) then Exit;
+  Remember;
+  Picked := TJSONArray.Create;
+  try
+    Posn := Items.Count;
+    for I:=Items.Count-1 downto 0 do
+      if FSelected.IndexOf(Items[I])>=0 then begin
+        Posn := I;
+        if Op=opDuplicate then Picked.Insert(0,Items[I].Clone)
+        else Picked.Insert(0,Items.Extract(I));
+      end;
+    FSelected.Clear;
+    Below := Picked.Objects[0].Get('behind',False);
+    case Op of
+      opDelete: Picked.Clear;
+      opFront,opBack,opDuplicate:
+        begin
+          if Op=opBack then Posn := 0 else Posn := Items.Count;
+          for I:=0 to Picked.Count-1 do
+            if Op=opDuplicate then TransformItem(Picked.Objects[I],OffsetBy(4,4))
+            else Picked.Objects[I].Booleans['behind'] := Op=opBack;
+        end;
+      opGroup:
+        begin
+          Obj := TJSONObject.Create(['kind','group','items',Picked,'behind',Below]);
+          Picked := TJSONArray.Create([Obj]);
+        end;
+      opUngroup:
+        begin
+          Obj := Picked.Objects[0];
+          Members := Obj.Arrays['items'];
+          while Members.Count>0 do begin
+            Child := Members.Extract(0) as TJSONObject;
+            TransformItem(Child,MatrixOf(Obj));
+            Child.Booleans['behind'] := Below;
+            Child.Floats['opacity'] := Obj.Get('opacity',1.0)*Child.Get('opacity',1.0);
+            Picked.Add(Child);
+          end;
+          Picked.Delete(0);
+        end;
+    end;
+    while Picked.Count>0 do begin
+      FSelected.Add(Picked[0]);
+      Items.Insert(Posn,Picked.Extract(0));
+      Inc(Posn);
+    end;
+  finally
+    Picked.Free;
+  end;
+  Changed;
+end;
+
+procedure TSketchCanvas.Add(Obj: TJSONObject);
+begin
+  Remember;
+  Items.Add(Obj);
+  FSelected.Clear;
+  FSelected.Add(Obj);
+  FDirty := True;
+  Choose(stSelect);
+end;
+
+procedure TSketchCanvas.PlacePicture(const FileName: string);
+var W,H,IW,IH,Aspect: Double; Data: string;
+begin
+  if FPreview then Exit;
+  Data := ImportPicture(FileName,Aspect);
+  W := Doc.Arrays['page'].Floats[0];
+  H := Doc.Arrays['page'].Floats[1];
+  IW := Min(W,H*Aspect)*0.35;
+  IH := IW/Aspect;
+  Add(TJSONObject.Create(['kind','image','data',Data,'points',TJSONArray.Create([
+    Pair(XY((W-IW)/2,(H-IH)/2)),Pair(XY((W+IW)/2,(H+IH)/2))])]));
+end;
+
+procedure TSketchCanvas.CancelGesture;
+begin
+  FStyle := dsPlain;
+  FreeAndNil(FStamp);
+  FPoints.Clear;
+  FGesture := gsNone;
+end;
+
+function TSketchCanvas.GetPlacing: Boolean;
+begin
+  Result := FStamp<>nil;
+end;
+
+function TSketchCanvas.DrawingScale: Double;
+begin
+  if Doc.Nulls['track'] then Result := 0.2
+  else Result := Doc.Arrays['placement'].Floats[2];
+end;
+
+function TSketchCanvas.OnPaper(P: TPoint): Boolean;
+var Q: TPointF;
+begin
+  if not PtInRect(ClientRect,P) then Exit(False);
+  Q := ToPage(P);
+  Result := InRange(Q.X,0,Doc.Arrays['page'].Floats[0]) and
+            InRange(Q.Y,0,Doc.Arrays['page'].Floats[1]);
+end;
+
+procedure TSketchCanvas.PickScenery(Kind: TScenery);
+begin
+  if FPreview then Exit;
+  CancelGesture;
+  FSelected.Clear;
+  FTool := stSelect;
+  FKind := Kind;
+  FLast := Point(-1,-1);
+  // Keep the cursor image outside the document, history and live overlay.
+  FStamp := NewDrawing;
+  FStamp.Arrays['page'] := TJSONArray.Create([200,200]);
+  FStamp.Arrays['items'].Add(NewScenery(Kind,100,100,1));
+  Cursor := crCross;
+  Changed(False);
+end;
+
+procedure TSketchCanvas.ClearSelection;
+begin
+  FSelected.Clear;
+  Choose(stSelect);
+end;
+
+procedure TSketchCanvas.HoverScenery(P: TPoint);
+begin
+  if not Placing then Exit;
+  FLast := P;
+  Invalidate;
+end;
+
+procedure TSketchCanvas.DropScenery(P: TPoint);
+var Q: TPointF;
+begin
+  if not Placing then Exit;
+  if not OnPaper(P) then begin
+    Choose(stSelect);
+    Exit;
+  end;
+  Q := ToPage(P);
+  Add(NewScenery(FKind,Q.X,Q.Y,DrawingScale));
+end;
+
+procedure TSketchCanvas.Choose(Value: TTool);
+begin
+  CancelGesture;
+  if FPreview then Value := stPan;
+  FTool := Value;
+  if not (FTool in [stSelect,stPan]) then FSelected.Clear;
+  case FTool of
+    stSelect: Cursor := crDefault;
+    stPan: Cursor := crHandPoint;
+    else Cursor := crCross;
+  end;
+  Changed(False);
+end;
+
+procedure TSketchCanvas.SetPreview(Value: Boolean);
+begin
+  FPreview := Value;
+  FSelected.Clear;
+  Choose(stSelect);
+  Fit;
+end;
+
+function TSketchCanvas.View: TSBMatrix;
+var W,H,S: Double;
+begin
+  W := Doc.Arrays['page'].Floats[0];
+  H := Doc.Arrays['page'].Floats[1];
+  S := FZoom*Min(Max(1,Width-60)/W,Max(1,Height-60)/H);
+  Result := OffsetBy((Width-W*S)*0.5+FPan.X,(Height-H*S)*0.5+FPan.Y);
+  Result.A := S;
+  Result.D := S;
+end;
+
+function TSketchCanvas.ToPage(P: TPoint): TPointF;
+var M: TSBMatrix;
+begin
+  M := View;
+  Result := XY((P.X-M.TX)/M.A,(P.Y-M.TY)/M.D);
+end;
+
+procedure TSketchCanvas.Fit;
+begin
+  FZoom := 1;
+  FPan := Point(0,0);
+  Changed;
+end;
+
+procedure TSketchCanvas.ZoomBy(Factor: Double; Centre: TPoint);
+var P: TPointF;
+begin
+  P := ToPage(Centre);
+  FZoom := EnsureRange(FZoom*Factor,0.25,32.0);
+  FPan := FPan + (Centre-Pixel(View,P));
+  Changed;
+end;
+
+function TSketchCanvas.DoMouseWheel(Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint): Boolean;
+begin
+  if WheelDelta>0 then ZoomBy(1.2,ScreenToClient(MousePos))
+  else ZoomBy(1/1.2,ScreenToClient(MousePos));
+  Result := True;
+end;
+
+function TSketchCanvas.Hit(P: TPointF): TJSONObject;
+var I,Layer: Integer; Obj: TJSONObject; Tol: Double;
+begin
+  Tol := 4/View.A;
+  for Layer:=0 to 1 do
+    for I:=Items.Count-1 downto 0 do begin
+      Obj := Items.Objects[I];
+      if (Obj.Get('behind',False)=(Layer=1)) and Matches(Obj,P,Tol) then Exit(Obj);
+    end;
+  Result := nil;
+end;
+
+function TSketchCanvas.DragMatrix: TSBMatrix;
+var A,B: TPointF; SX,SY: Double;
+begin
+  A := ToPage(FOrigin)-FAnchor;
+  B := ToPage(FLast)-FAnchor;
+  case FGesture of
+    gsMove: Result := OffsetBy(B.X-A.X,B.Y-A.Y);
+    gsRotate: Result := Pivot(FAnchor,ArcTan2(B.Y,B.X)-ArcTan2(A.Y,A.X),1,1);
+    gsResize:
+      begin
+        SX:=1; SY:=1;
+        if Abs(A.X)>0.01 then SX := EnsureRange(B.X/A.X,0.01,100.0);
+        if Abs(A.Y)>0.01 then SY := EnsureRange(B.Y/A.Y,0.01,100.0);
+        if ssShift in GetKeyShiftState then begin SX:=Max(SX,SY); SY:=SX; end;
+        Result := Pivot(FAnchor,0,SX,SY);
+      end;
+    else Result := IdentityMatrix;
+  end;
+end;
+
+procedure TSketchCanvas.Paint;
+var
+  M,TM: TSBMatrix;
+  I: Integer;
+  R: TRectF;
+  P,Q: TPoint;
+begin
+  if (Width<=0) or (Height<=0) then Exit;
+  M := View;
+  if FDirty or (FBuffer.Width<>Width) or (FBuffer.Height<>Height) then begin
+    FBuffer.SetSize(Width,Height);
+    FBuffer.Canvas.Brush.Color := $00E3E3DC;
+    FBuffer.Canvas.FillRect(ClientRect);
+    PaintDrawing(Doc,FBuffer.Canvas,M.TX,M.TY,M.A);
+    FDirty := False;
+  end;
+  Canvas.Draw(0,0,FBuffer);
+  if Placing and OnPaper(FLast) then begin
+    TM := IdentityMatrix;
+    TM.A := M.A*DrawingScale;
+    TM.D := TM.A;
+    TM.TX := FLast.X-100*TM.A;
+    TM.TY := FLast.Y-100*TM.D;
+    PaintView(FStamp,Canvas,TM,True);
+  end;
+  Canvas.Brush.Style := bsClear;
+  Canvas.Pen.Color := Accent;
+  Canvas.Pen.Width := 1;
+  if (SelectionCount>0) and (FTool=stSelect) then begin
+    R := SelectionBounds;
+    TM := Compose(M,DragMatrix);
+    for I:=0 to 3 do begin
+      P := Pixel(TM,Corner(R,I));
+      Q := Pixel(TM,Corner(R,(I+1) mod 4));
+      Canvas.Line(P,Q);
+    end;
+    P := Pixel(TM,XY((R.Left+R.Right)/2,R.Top));
+    Canvas.Line(P.X,P.Y,P.X,P.Y-22);
+    Canvas.Brush.Style := bsSolid;
+    Canvas.Brush.Color := clWhite;
+    Canvas.Ellipse(P.X-5,P.Y-27,P.X+6,P.Y-16);
+    for I:=0 to 3 do begin
+      P := Pixel(TM,Corner(R,I));
+      Canvas.Rectangle(P.X-4,P.Y-4,P.X+5,P.Y+5);
+    end;
+  end;
+  if FPoints.Count=0 then Exit;
+  Canvas.Pen.Width := 2;
+  P := Pixel(M,Pt(FPoints,0));
+  case FTool of
+    stRect: Canvas.Rectangle(Rect(Min(P.X,FLast.X),Min(P.Y,FLast.Y),Max(P.X,FLast.X),Max(P.Y,FLast.Y)));
+    stEllipse: Canvas.Ellipse(Min(P.X,FLast.X),Min(P.Y,FLast.Y),Max(P.X,FLast.X),Max(P.Y,FLast.Y));
+    else begin
+      Canvas.MoveTo(P.X,P.Y);
+      if (FTool=stCurve) and (FPoints.Count=2) then
+        for I:=1 to 32 do begin
+          Q := Pixel(M,CurveAt(Pt(FPoints,0),Pt(FPoints,1),ToPage(FLast),I/32));
+          Canvas.LineTo(Q.X,Q.Y);
+        end
+      else begin
+        for I:=1 to FPoints.Count-1 do begin
+          Q := Pixel(M,Pt(FPoints,I));
+          Canvas.LineTo(Q.X,Q.Y);
+        end;
+        Canvas.LineTo(FLast.X,FLast.Y);
+        if FTool=stPolygon then Canvas.LineTo(P.X,P.Y);
+      end;
+    end;
+  end;
+end;
+
+procedure TSketchCanvas.FinishShape;
+var Fill,Stroke: string; W: Double;
+begin
+  if (FTool=stPolygon) and (FPoints.Count<3) then Exit;
+  Stroke := StyleInk[dsPlain];
+  W := 0.35;
+  if FTool in [stCurve,stLine] then Fill := 'none' else Fill := '#cce2d4';
+  if FStyle in [dsMeadow..dsWater] then begin
+    Fill := StyleInk[FStyle];
+    if FStyle=dsPlatform then Stroke := '#726c59' else Stroke := 'none';
+  end else if FStyle in [dsRoad..dsLeader] then begin
+    Stroke := StyleInk[FStyle];
+    if FStyle=dsRoad then W := 9 else if FStyle=dsHedge then W := 1.4 else W := 0.5;
+  end;
+  Add(TJSONObject.Create(['kind',Kinds[FTool],'points',FPoints.Clone,'fill',Fill,
+    'stroke',Stroke,'width',W,'behind',FStyle in [dsMeadow..dsHedge]]));
+end;
+
+procedure TSketchCanvas.MouseDown(Button: TMouseButton; Shift: TShiftState; X,Y: Integer);
+var P: TPointF; Q: TPoint; R: TRectF; I: Integer; Obj: TJSONObject; S: string;
+begin
+  inherited;
+  if CanFocus then SetFocus;
+  FOrigin := Point(X,Y);
+  FLast := FOrigin;
+  if Placing then begin
+    if Button=mbLeft then DropScenery(FOrigin)
+    else if Button=mbRight then Choose(stSelect);
+    Exit;
+  end;
+  if (Button=mbMiddle) or ((Button=mbLeft) and (FTool=stPan)) then begin
+    FGesture := gsPan;
+    Exit;
+  end;
+  if (Button<>mbLeft) or FPreview then Exit;
+  P := ToPage(FOrigin);
+  case FTool of
+    stSelect:
+      begin
+        if SelectionCount>0 then begin
+          R := SelectionBounds;
+          for I:=0 to 4 do begin
+            Q := Pixel(View,Corner(R,I));
+            if I=4 then Q.Y := Pixel(View,R.TopLeft).Y-22;
+            if (Abs(Q.X-X)<=6) and (Abs(Q.Y-Y)<=6) then begin
+              if I=4 then begin FGesture:=gsRotate; FAnchor:=Corner(R,4); end
+              else begin FGesture:=gsResize; FAnchor:=Corner(R,(I+2) mod 4); end;
+              Exit;
+            end;
+          end;
+        end;
+        Obj := Hit(P);
+        if (ssShift in Shift) or (ssCtrl in Shift) then begin
+          if Obj<>nil then begin
+            if FSelected.IndexOf(Obj)>=0 then FSelected.Remove(Obj) else FSelected.Add(Obj);
+          end;
+        end else if FSelected.IndexOf(Obj)<0 then begin
+          FSelected.Clear;
+          if Obj<>nil then FSelected.Add(Obj);
+        end;
+        if FSelected.IndexOf(Obj)>=0 then begin FGesture:=gsMove; FAnchor:=XY(0,0); end;
+        Changed(False);
+      end;
+    stText:
+      begin
+        S := 'Station';
+        if Assigned(FEditLabel) and not FEditLabel(S) then Exit;
+        Obj := TJSONObject.Create(['kind','text','points',TJSONArray.Create([Pair(P)]),
+          'text',S,'font','Sans','size',14,'fill',StyleInk[FStyle],'stroke','none']);
+        case FStyle of
+          dsTitle: begin Obj.Strings['font'] := 'DejaVu Serif'; Obj.Integers['size'] := 34; end;
+          dsLabel: Obj.Booleans['bold'] := True;
+          dsNote: Obj.Integers['size'] := 12;
+        end;
+        Add(Obj);
+      end;
+    stCurve, stPolygon:
+      begin
+        if (FPoints.Count=0) or (P<>Pt(FPoints,FPoints.Count-1)) then FPoints.Add(Pair(P));
+        if (FTool=stCurve) and (FPoints.Count=3) then FinishShape;
+      end;
+    else begin
+      FPoints.Clear;
+      FPoints.Add(Pair(P));
+      FGesture := gsDraw;
+    end;
+  end;
+  Invalidate;
+end;
+
+procedure TSketchCanvas.MouseMove(Shift: TShiftState; X,Y: Integer);
+begin
+  inherited;
+  if Placing then begin
+    HoverScenery(Point(X,Y));
+    Exit;
+  end;
+  if FGesture=gsPan then begin
+    FPan := FPan+(Point(X,Y)-FLast);
+    FDirty := True;
+  end;
+  FLast := Point(X,Y);
+  if (FGesture<>gsNone) or (FPoints.Count>0) then Invalidate;
+end;
+
+procedure TSketchCanvas.MouseLeave;
+begin
+  inherited;
+  HoverScenery(Point(-1,-1));
+end;
+
+procedure TSketchCanvas.MouseUp(Button: TMouseButton; Shift: TShiftState; X,Y: Integer);
+var M: TSBMatrix;
+begin
+  inherited;
+  FLast := Point(X,Y);
+  if FGesture=gsDraw then begin
+    if (Abs(X-FOrigin.X)+Abs(Y-FOrigin.Y)>2) then begin
+      FPoints.Add(Pair(ToPage(FLast)));
+      FinishShape;
+    end else FPoints.Clear;
+  end else if (FGesture in [gsMove,gsRotate,gsResize]) and (FLast<>FOrigin) then begin
+    M := DragMatrix;
+    Transform(M);
+  end;
+  FGesture := gsNone;
+  Invalidate;
+end;
+
+procedure TSketchCanvas.DblClick;
+begin
+  if FTool=stPolygon then FinishShape
+  else if FTool=stSelect then EditLettering(Self);
+end;
+
+procedure TSketchCanvas.KeyDown(var Key: Word; Shift: TShiftState);
+var Step: Double;
+begin
+  inherited;
+  if FPreview then Exit;
+  if ssShift in Shift then Step:=1 else Step:=0.1;
+  case Key of
+    VK_ESCAPE: ClearSelection;
+    VK_RETURN: if FTool=stPolygon then FinishShape;
+    VK_DELETE, VK_BACK: Operate(opDelete);
+    VK_LEFT: Transform(OffsetBy(-Step,0));
+    VK_RIGHT: Transform(OffsetBy(Step,0));
+    VK_UP: Transform(OffsetBy(0,-Step));
+    VK_DOWN: Transform(OffsetBy(0,Step));
+    else Exit;
+  end;
+  Key:=0;
+end;
+
+end.
