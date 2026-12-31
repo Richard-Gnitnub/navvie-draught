@@ -638,9 +638,20 @@ exec "$REAL_GIT" "$@"
     marker = b'/ho' + b'me/example/fictional'
     reject_guidance('AGENTS.md', b'Navvie Draught', marker)
     reject_guidance('.agents/skills/navvie-editor/SKILL.md', b'# Open Sketchboard editor', b'# ' + marker)
+    for phrase in ('blocked reviews', 'formal review decision', 'CodeRabbit’s approval notice',
+                   'Always recheck formal approval', 'If the head changed, reassess all evidence',
+                   'dismiss a review', 'weaken branch protection'):
+        reject_guidance('.agents/skills/navvie-publish/SKILL.md', phrase.encode(), b'absent')
+    review_pass = b"print('PASS review decisions, blockers, deferrals and head changes')\n"
+    for data in (None, b'', review_pass * 2, b"print('PASS unexpected')\n", review_pass + b'raise SystemExit(1)\n'):
+        damage('tools/test_review.py', data, 'FAIL safeguards')
     damage('tools/test_guidance.py', b'', 'FAIL safeguards')
     damage('tools/test_worktree.py', b'', 'FAIL safeguards')
     damage('tools/test_publication.py', (repo / 'tools/test_worktree.py').read_bytes(), 'FAIL safeguards')
+    reject_guidance('.agents/skills/navvie-publish/SKILL.md', b'explicit authority for that ticket', b'any approval')
+    result = b"print('PASS owner merge, delivery evidence, closure readback and remaining prerequisites')\n"
+    for report in (None, b'', b"print('PASS')", result * 2, result + b'raise SystemExit(1)'):
+        damage('tools/test_delivery.py', report, 'FAIL safeguards')
 
     # Capture PDF output from the real tool with one extra conflicting field.
     info = Path(tmp) / 'pdfinfo'

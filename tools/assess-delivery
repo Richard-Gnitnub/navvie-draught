@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Compare a confirmed merge with independently reviewed ticket records. Read only."""
+import argparse
+import json
+import os
+import re
+from pathlib import Path
+import subprocess
+import sys
+from unicodedata import category
+
+COMPLETED = ('CLOSED', 'COMPLETED')
+
+
+def git(*args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    env.update(GIT_OPTIONAL_LOCKS='0', GIT_NO_REPLACE_OBJECTS='1', GIT_ALLOW_PROTOCOL='')
+    result = subprocess.run(['git', *args], env=env, capture_output=True, check=True)
+    if result.stderr:
+        raise ValueError('Git reported a warning')
+    return os.fsdecode(result.stdout).removesuffix('\n')
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def load(path):
+    def unique(pairs):
+        data = dict(pairs)
+        require(len(data) == len(pairs), 'duplicate JSON key')
+        return data
+
+    data = json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique)
+    require(isinstance(data, dict), 'expected a JSON object')
+    return data
+
+
+def tracker_state(issue):
+    state, reason = issue['state'], issue['stateReason']
+    require((state == 'OPEN' and reason in (None, 'REOPENED'))
+            or (state == 'CLOSED' and reason in ('COMPLETED', 'NOT_PLANNED', 'DUPLICATE')),
+            'invalid issue state or reason')
+    return state, reason
+
+
+def tested_tree(revision):
+    if revision and re.fullmatch('[0-9a-f]{40}', revision):
+        try:
+            oid, tree = git('rev-parse', revision + '^{commit}', revision + '^{tree}').splitlines()
+        except subprocess.CalledProcessError:
+            return None
+        if oid == revision:
+            return tree
+
+
+def unchanged(merge, path):
+    def entry(revision):
+        return git('--literal-pathspecs', 'ls-tree', '--full-tree', '-z', revision, '--', path)
+
+    before = entry(merge + '^1')
+    return before.partition('\t')[2] == path + '\0' and before == entry(merge)
+
+
+def has_text(value):
+    # Hangul fillers count as letters and blank Braille counts as a symbol.
+    blanks = '\u115f\u1160\u2800\u3164\uffa0'
+    return isinstance(value, str) and any(
+        category(char)[0] in 'LNPS' and char not in blanks for char in value)
+
+
+def assess(check, required, changes, tree, merge, reviewed):
+    require(isinstance(required, list) and required and len(set(required)) == len(required)
+            and all(re.fullmatch('[AMDT=] .+', path) for path in required), 'invalid change list')
+    require(isinstance(check, dict) and check.keys() <= {'result', 'tested', 'evidence', 'limitation', 'scope'}
+            and all(isinstance(value, str) for value in check.values()), 'invalid verification record')
+    kept = {item for item in required if item.startswith('= ') and unchanged(merge, item[2:])}
+    missing = sorted(set(required) - changes - kept)
+    result = check.get('result')
+    require(result in (None, 'PASS', 'FAIL', 'BLOCKED', 'NOT RUN', 'DISPUTED'), 'invalid result')
+    tested = check.get('tested')
+    evidence = check.get('evidence')
+    tested_tree_id = tested_tree(tested)
+    scope = check.get('scope', 'revision')
+    require(scope in ('revision', 'content'), 'invalid test scope')
+    if reviewed != merge or result == 'DISPUTED':
+        delivery = 'disputed'
+    elif missing or result == 'FAIL':
+        delivery = 'partial'
+    elif (result != 'PASS' or tested_tree_id != tree or not has_text(evidence)
+          or (scope == 'revision' and tested != merge)):
+        delivery = 'missing evidence'
+    else:
+        delivery = 'verified'
+    return dict(delivery=delivery, changes=sorted(changes.intersection(required)),
+                preserved=sorted(item[2:] for item in kept), missing=missing,
+                result=result, tested=tested, tested_tree=tested_tree_id, scope=scope, evidence=evidence,
+                limitation=check.get('limitation'))
+
+
+def nodes(connection):
+    require(set(connection) == {'nodes', 'totalCount'}, 'invalid connection fields')
+    items, total = connection['nodes'], connection['totalCount']
+    require(isinstance(items, list) and type(total) is int and total == len(items), 'incomplete connection')
+    rows = {item['number']: item for item in items}
+    require(len(rows) == total and all(type(n) is int and n > 0 for n in rows), 'invalid or repeated issue')
+    return rows
+
+
+def dependents(tracker, tickets):
+    states = {int(n): (item['state'], item['stateReason']) for n, item in tickets.items()}
+    sources = {}
+
+    def observe(issue):
+        state = tracker_state(issue)
+        require(states.setdefault(issue['number'], state) == state, 'conflicting issue states')
+
+    for number, ticket in tracker.items():
+        pending = {}
+        for dependent, node in nodes(ticket['blocking']).items():
+            require(set(node) in ({'number', 'blockedBy'}, {'number', 'blockedBy', 'state', 'stateReason'}),
+                    'invalid dependent fields')
+            if 'state' in node:
+                observe(node)
+            blockers = nodes(node['blockedBy'])
+            require(int(number) in blockers and dependent not in blockers, 'invalid dependency')
+            require(sources.setdefault(dependent, blockers) == blockers, 'conflicting prerequisites')
+            for issue in blockers.values():
+                require(set(issue) == {'number', 'state', 'stateReason'}, 'invalid prerequisite fields')
+                observe(issue)
+            pending[dependent] = sorted(n for n in blockers if states[n] != COMPLETED
+                                        or (str(n) in tickets and tickets[str(n)]['delivery'] != 'verified'))
+        tickets[number]['remaining'] = pending
+    for dependent, blockers in sources.items():
+        for n in blockers:
+            if str(n) in tickets:
+                require(dependent in tickets[str(n)]['remaining'], 'missing direct dependent')
+
+
+class Once(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        require(getattr(namespace, self.dest) is None, f'repeated {option_string}')
+        setattr(namespace, self.dest, values)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--main', action=Once, required=True)
+    parser.add_argument('--merge', action=Once, required=True)
+    parser.add_argument('--criteria', action=Once, required=True, type=Path)
+    parser.add_argument('--evidence', action=Once, required=True, type=Path)
+    parser.add_argument('--tracker', action=Once, required=True, type=Path)
+    parser.add_argument('--expect-closed', action='append', default=[], metavar='NUMBER',
+                        help='check a fresh tracker read after separate authorised closure')
+    args = parser.parse_args()
+
+    remote = 'refs/remotes/origin/main'
+    require(args.main == git('rev-parse', '--verify', remote), 'refresh main')
+    require(args.merge in git('rev-list', '--first-parent', args.main).splitlines(),
+            'merge absent from first-parent history')
+    criteria, tracker, evidence = load(args.criteria), load(args.tracker), load(args.evidence)
+    require(criteria and criteria.keys() == tracker.keys()
+            and all(re.fullmatch('[1-9][0-9]*', n) for n in criteria), 'check intended ticket numbers')
+    require(evidence.keys() == {'merge', 'tickets'} and isinstance(evidence['tickets'], dict)
+            and evidence['tickets'].keys() <= criteria.keys(), 'invalid merge evidence')
+    require(set(args.expect_closed) <= criteria.keys(), 'unexpected closure target')
+    tree = git('rev-parse', args.merge + '^{tree}')
+    paths = git('diff-tree', '-r', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-status',
+                '-z', args.merge + '^1', args.merge, '--')
+    require(not paths or paths.endswith('\0'), 'incomplete first-parent diff')
+    fields = paths.split('\0')[:-1]
+    changes = {f'{op} {path}' for op, path in zip(fields[::2], fields[1::2], strict=True)}
+    tickets = {}
+    failed = False
+    for number, expected in criteria.items():
+        ticket = tracker[number]
+        require(set(ticket) == {'number', 'state', 'stateReason', 'blocking'}, 'invalid ticket fields')
+        state, reason = tracker_state(ticket)
+        require(str(ticket['number']) == number and type(ticket['number']) is int, 'wrong tracker issue')
+        completed = (state, reason) == COMPLETED
+        closure = None
+        if number in args.expect_closed:
+            closure = 'confirmed' if completed else 'unconfirmed'
+        checks = evidence['tickets'].get(number, {})
+        require(isinstance(expected, dict) and expected and all(has_text(name) for name in expected)
+                and isinstance(checks, dict) and checks.keys() <= expected.keys(), 'check applicable criteria')
+        findings = {name: assess(checks.get(name, {}), required, changes, tree, args.merge, evidence['merge'])
+                    for name, required in expected.items()}
+        delivery = max((row['delivery'] for row in findings.values()),
+                       key=['verified', 'missing evidence', 'partial', 'disputed'].index)
+        attention = 'delivered but open' if delivery == 'verified' and state == 'OPEN' else None
+        inconsistent = state == 'CLOSED' and (not completed or delivery != 'verified')
+        if inconsistent:
+            attention = 'inconsistent closure'
+        if delivery != 'verified' or inconsistent or (number in args.expect_closed and not completed):
+            failed = True
+        tickets[number] = dict(delivery=delivery, state=state, stateReason=reason, attention=attention,
+                               closure=closure, criteria=findings)
+    dependents(tracker, tickets)
+    require(args.main == git('rev-parse', '--verify', remote), 'main changed during assessment')
+    print(json.dumps(dict(main=args.main, merge=args.merge, reviewed=evidence['merge'], tree=tree, changes=sorted(changes), tickets=tickets)))
+    return int(failed)
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, subprocess.CalledProcessError) as exc:
+        print('Assessment unavailable:', exc, file=sys.stderr)
+        sys.exit(2)
