@@ -1,6 +1,6 @@
 ---
 name: navvie-worktree
-description: Use for selecting the PyCharm worktree for Sketchboard and Templot 5, compiling and debugging both targets, checking build receipts or retiring a linked checkout.
+description: Use for selecting the PyCharm worktree for Sketchboard and Templot 5, compiling and debugging both targets, checking build receipts, inspecting linked checkouts or retiring them.
 ---
 
 # PyCharm and linked worktrees
@@ -29,6 +29,8 @@ To demonstrate rejection, use an isolated copy of the [disposable selector fixtu
 2. Select a linked task and verify both builds succeed. Rename the branch **only in the fixture**. Repeat the rejection checks for stale identity. Verify neither target switched to `main`. Explicitly reselect and check recovery. Report these as simulations.
 
 ## Retire a task worktree
+
+Before housekeeping run the [read-only inspection](../../../tools/README.md#inspect-worktrees) with the verified task identities. Keep all trees on a failed or incomplete inspection. A recorded PyCharm selection cannot replace the installed selector check. Follow all six steps below even on success.
 
 1. Check registration, ownership, activity, locks and the exact tip’s ancestry in freshly fetched `origin/main`. Keep unrelated, shared, locked, dirty, unmerged or uncertain trees. Never remove the primary checkout.
 2. Use Git that supports Boolean `core.fsmonitor`. From each candidate’s root run both scans below. The status overrides bypass stale monitor data and enable change-time checks. Read both complete NUL-delimited outputs locally. Keep the tree if either scan fails or is incomplete.

@@ -63,6 +63,161 @@ with tempfile.TemporaryDirectory() as tmp:
     run('status', success=False)
     run('select', repo)
     assert 'main' in run('status')
+
+    git(repo, 'config', 'navvie.ide', root)
+    tip = subprocess.check_output(['git', '-C', repo, 'rev-parse', 'HEAD'], text=True).strip()
+
+    def snapshot():
+        return {p: (p.lstat().st_ino, p.lstat().st_mtime_ns, p.lstat().st_mode,
+                    p.read_bytes() if not p.is_symlink() and p.is_file() else None)
+                for p in root.rglob('*')}
+
+    # Synthetic process activity keeps the public checks independent of host processes.
+    lsof = tools / 'lsof'
+    lsof.write_text('#!/bin/sh\nexit 1\n')
+    lsof.chmod(0o755)
+    inspection_env = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ['PATH'])
+
+    def inspect(*, success=True, expected=tip, concurrent_rename=False):
+        before = snapshot()
+        command = ['python3', '-B', SOURCE / 'inspect-worktrees', '--main', tip,
+                   '--expect', task, 'feature', expected]
+        result = subprocess.run(command, cwd=repo, env=inspection_env, text=True, capture_output=True)
+        if not concurrent_rename:
+            assert snapshot() == before, 'Inspection modified the repository or selector'
+        assert (result.returncode == 0) == success, (result.stdout, result.stderr)
+        report = json.loads(result.stdout)
+        assert report['repository'] == str(repo) and report['origin_main'] == tip
+        primary, linked = report['worktrees']
+        assert primary['classification'] == 'primary' and primary['path'] == str(repo)
+        assert linked['path'] == str(task)
+        return linked
+
+    clean = inspect()
+    assert clean['owner'] == task.owner() and clean['head'] == tip and clean['branch'] == 'feature'
+    assert clean['classification'] == 'integrated' and clean['ancestor'] is True
+
+    git(task, 'branch', '-m', 'unexpected')
+    switched = inspect(success=False)
+    assert switched['classification'] == 'uncertain' and 'unexpected identity' in switched['blockers']
+    git(task, 'branch', '-m', 'feature')
+
+    ignored = task / 'drawing\n1.sketchboard'
+    untracked = task / 'new file'
+    edited = task / 'src/sbmodel.pas'
+    (repo / '.git/info/exclude').write_text('*.sketchboard\n')
+    ignored.write_bytes(b'preserve')
+    untracked.touch()
+    edited.write_text('changed')
+    changed = inspect()
+    assert changed['classification'] == 'active'
+    assert (changed['tracked'], changed['untracked'], changed['ignored'], changed['ignored_bytes']) == (1, 1, 1, 8)
+    assert 'drawing' not in json.dumps(changed)
+    ignored.unlink()
+    untracked.unlink()
+    git(task, 'restore', 'src/sbmodel.pas')
+
+    git(task, 'update-index', '--assume-unchanged', 'src/sbmodel.pas')
+    edited.write_text('unseen!!')
+    hidden = inspect(success=False)
+    assert hidden['tracked'] == 0 and hidden['classification'] == 'uncertain'
+    assert hidden['flagged'] == 1 and hidden['mismatched'] == 1
+    git(task, 'update-index', '--no-assume-unchanged', 'src/sbmodel.pas')
+    git(task, 'restore', 'src/sbmodel.pas')
+
+    git(repo, 'worktree', 'lock', '--reason', 'keep', task)
+    locked = inspect()
+    assert locked['locked'] and 'locked' in locked['blockers'] and locked['classification'] == 'active'
+    git(repo, 'worktree', 'unlock', task)
+
+    lsof.write_text('#!/bin/sh\necho "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME"\n')
+    opened = inspect()
+    assert opened['activity'] and 'open files' in opened['blockers'] and opened['classification'] == 'active'
+    lsof.write_text('#!/bin/sh\nexit 1\n')
+
+    run('select', task)
+    selected = inspect()
+    assert selected['selected'] and 'PyCharm selection' in selected['blockers']
+    assert selected['classification'] == 'active'
+    run('select', repo)
+
+    # Git can skip an unreadable directory with a warning and a successful exit.
+    wrapper = tools / 'git'
+    wrapper.touch(mode=0o755)
+    inspection_env['REAL_GIT'] = shutil.which('git')
+    for match, fault in [('status', 'echo "warning: could not open directory" >&2; exit 0'),
+                         ('status', 'printf "?? truncated"; exit 0'),
+                         ('core.fsmonitor=false*status', 'printf "?? extra\\0"; exit 0'),
+                         ('core.fsmonitor=false*status', 'exit 1')]:
+        wrapper.write_text(f'#!/bin/sh\ncase "$*" in *{match}*) {fault};; esac\nexec "$REAL_GIT" "$@"\n')
+        incomplete = inspect(success=False)
+        assert incomplete['classification'] == 'uncertain' and incomplete['tracked'] is None
+    wrapper.write_text('#!/bin/sh\ncase "$*" in *merge-base*) echo warning >&2;; esac\n'
+                       'exec "$REAL_GIT" "$@"\n')
+    ancestry = inspect(success=False)
+    assert ancestry['ancestor'] is None and ancestry['classification'] == 'uncertain'
+    wrapper.unlink()
+
+    git(task, 'update-index', '--skip-worktree', 'src/sbmodel.pas')
+    assert inspect(success=False)['flagged'] == 1
+    git(task, 'update-index', '--no-skip-worktree', 'src/sbmodel.pas')
+    git(repo, 'config', 'core.filemode', 'false')
+    edited.chmod(0o700)
+    mode = inspect(success=False)
+    assert mode['tracked'] == 0 and mode['mismatched'] == 1
+    visible = task / 'src/sbpaint.pas'
+    visible.write_text('visible edit')
+    mixed = inspect(success=False)
+    assert mixed['tracked'] == 1 and mixed['mismatched'] == 2
+    assert mixed['classification'] == 'uncertain' and 'hidden edits' in mixed['blockers']
+    git(task, 'restore', 'src/sbpaint.pas')
+    edited.chmod(0o600)
+    git(repo, 'config', 'core.filemode', 'true')
+    edited.unlink()
+    edited.symlink_to(src / 'sbmodel.pas')
+    assert inspect(success=False)['classification'] == 'uncertain'
+    edited.unlink()
+    git(task, 'restore', 'src/sbmodel.pas')
+
+    lsof.write_text('#!/bin/sh\necho "warning" >&2\nexit 1\n')
+    uncertain = inspect(success=False)
+    assert uncertain['activity'] is None and uncertain['tracked'] == 0 and not uncertain['selected']
+    lsof.write_text('#!/bin/sh\nexit 1\n')
+
+    # Have the activity probe perform a concurrent real branch rename during inspection.
+    inspection_env['TASK'] = str(task)
+    lsof.write_text('#!/bin/sh\nif [ "$3" = "$TASK" ]; then\n'
+                    '  "$REAL_GIT" -C "$TASK" branch -m renamed\nfi\nexit 1\n')
+    raced = inspect(success=False, concurrent_rename=True)
+    assert raced['classification'] == 'uncertain' and 'registration changed' in raced['blockers']
+    assert subprocess.check_output(['git', '-C', task, 'branch', '--show-current']) == b'renamed\n'
+    git(task, 'branch', '-m', 'feature')
+    lsof.write_text('#!/bin/sh\nexit 1\n')
+
+    state = tools / 'selected.json'
+    saved_state = state.read_bytes()
+    state.write_text('null')
+    assert inspect(success=False)['selected'] is None
+    state.write_bytes(saved_state)
+
+    # An unrelated root and its child can falsify ancestry by replacing the main commit.
+    def commit_tree(*parents):
+        return subprocess.check_output(
+            ['git', '-C', task, '-c', 'user.name=Developer', '-c', 'user.email=dev@example.invalid',
+             'commit-tree', 'HEAD^{tree}', *parents, '-m', 'synthetic history'], text=True).strip()
+
+    unmerged = commit_tree()
+    git(task, 'update-ref', 'refs/heads/feature', unmerged, tip)
+    assert inspect(expected=unmerged)['ancestor'] is False
+    assert 'unexpected identity' in inspect(success=False)['blockers']
+    git(repo, 'update-ref', 'refs/replace/' + tip, commit_tree('-p', unmerged))
+    git(repo, 'merge-base', '--is-ancestor', unmerged, tip)
+    assert inspect(expected=unmerged)['ancestor'] is False
+    git(repo, 'update-ref', '-d', 'refs/replace/' + tip)
+    git(task, 'switch', '--detach', tip)
+    assert inspect(success=False)['branch'] is None
+    git(task, 'switch', 'feature')
+
     (src / 'sbmodel.pas').write_text('dirty')
     run('status', success=False)
     git(repo, 'restore', 'src/sbmodel.pas')
