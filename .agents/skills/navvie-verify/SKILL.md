@@ -20,6 +20,8 @@ Start with [`tools/check` in a public clone](../../../src/VERIFICATION.md#public
 | [Full maintainer build](../../../tools/README.md#full-local-verification) | Run `tools/check-all` on the clean, committed checkout explicitly selected for both targets. It includes the host checks. Verify preflight, both [build receipts](../navvie-worktree/SKILL.md#build-and-debug-both-targets) and both Win64 hashes. |
 | Interactive behaviour | In the development host, [try the round trip](../../../src/host/README.md#try-the-round-trip) on a copy of a BOX plan. Check a landmark through drawing, return, pan, zoom, refresh and reopening. Record each step separately. For IDE changes also demonstrate Run and Debug on both targets. No automated command proves these interactions. |
 
+For each run, retain the private evidence location and original record digest separately. Before moving outputs or relying on an archived run, [verify the preserved files](../../../src/VERIFICATION.md#recover-a-verification-run) against that digest. Keep the original and preserved locations with the task record. Treat missing files, conflicting identities or changed receipts as unverified. A verified archive proves only the recorded checks on the original revision.
+
 ## Investigate differences
 
 - Compare the approved base and candidate with the same inputs, tools and fonts. Retain every expected test and compare exact output, including order and repetitions. Check the affected [editing and rendering regressions](../../../src/VERIFICATION.md#editing-and-rendering-regressions). If the [input manifest](../../../src/review/SHA256SUMS) rejects a source or patch change, record that failure and stop. Later suites did not run.

@@ -3,6 +3,7 @@
 import argparse
 from contextlib import contextmanager
 from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import re
@@ -55,6 +56,8 @@ def test_workflow(repo, scratch):
     complete_results = hashes + ['PASS AGENTS.md and five Navvie skills',
                                  'PASS public checks including 7 editor suites and 5 simulated callbacks']
     verify('complete public results', True, complete_results)
+    original_log = (Path(scratch) / 'public-checks.log').read_text()
+    pin, = re.findall(r'^Record SHA-256: ([0-9a-f]{64})$', original_log, re.M)
 
     # Replay the real receipt with a faulty checker that reports success.
     (repo / 'tools/check').write_text('#!/bin/sh\necho "raw diagnostic"\nexit 0\n')
@@ -90,6 +93,218 @@ def test_workflow(repo, scratch):
     status = (receipt / 'status').read_bytes()
     reject_evidence('status', 'skipped callbacks', status.replace(b'Running callbacks\n', b''))
     reject_evidence('results', 'empty results', b'')
+    test_portable(repo, receipt, Path(scratch), pin)
+
+
+def test_portable(repo, run, tmp, pin):
+    """Check the real run before retiring the disposable public clone."""
+    record = json.loads((run / 'record.json').read_text())
+    scratch = Path(record['scratch'])
+    assert scratch.parent == repo / 'build'
+    assert record['exit'] == 0 and record['result'] == 'PASS public'
+    assert record['source']['root'] == str(repo)
+    assert record['source']['branch'] == subprocess.check_output(
+        ['git', 'branch', '--show-current'], cwd=repo, text=True).strip()
+    for key, base, name in (('outputs', scratch, 'build/paint/willowbrook.pdf'),
+                            ('reports', run, 'results'), ('reports', run, 'status')):
+        data = (base / name).read_bytes()
+        assert record[key][name] == {'bytes': len(data), 'sha256': sha256(data).hexdigest()}
+    print('PASS complete run records reports and retained outputs')
+
+    assert sha256((run / 'record.json').read_bytes()).hexdigest() == pin
+    saved = tmp / 'saved results'
+    outputs = tmp / 'preserved build'
+    relocated = tmp / 'retired'
+    command = ['python3', '-B', relocated / 'tools/evidence.py', 'verify', saved, pin]
+    mapping = ['--map', scratch, outputs]
+
+    def verify(success, *options):
+        check = subprocess.run([*command, *options], cwd=tmp, env=env,
+                               capture_output=True, text=True)
+        if success:
+            assert check.returncode == 0 and 'PASS public' in check.stdout, check
+            assert record['source']['commit'] in check.stdout
+        else:
+            assert check.returncode and 'PASS' not in check.stdout, check
+
+    run.rename(saved)
+    scratch.rename(outputs)
+    repo.rename(relocated)
+    try:
+        assert not repo.exists() and not scratch.exists()
+        verify(False)
+        verify(True, *mapping)
+        assert sha256((saved / 'record.json').read_bytes()).hexdigest() == pin
+        print('PASS explicit mapping recovers the run without its original checkout')
+        for path in (saved / 'results', outputs / 'build/paint/willowbrook.pdf'):
+            for changed in (None, b'changed'):
+                with damaged_file(path, changed):
+                    verify(False, *mapping)
+        with damaged_file(saved / 'record.json', b'{}'):
+            verify(False, *mapping)
+        verify(False, '--map', tmp, outputs)
+        print('PASS rejected damaged reports, changed outputs, wrong mapping and untrusted record')
+
+        # A matching digest is insufficient when the record contradicts its own reports.
+        def reject_record(**overrides):
+            broken = json.dumps({**record, **overrides}).encode()
+            command[-1] = sha256(broken).hexdigest()
+            try:
+                with damaged_file(saved / 'record.json', broken):
+                    verify(False, *mapping)
+            finally:
+                command[-1] = pin
+
+        reject_record(source={**record['source'], 'commit': '0' * 40})
+        print('PASS rejected contradictory source identity')
+        reject_record(result='PASS host', mode='host')
+        reject_record(exit=1)
+        reject_record(references={})
+        reject_record(toolchain='')
+        print('PASS rejected incomplete or inconsistent run details')
+        reject_record(source={**record['source'], 'branch': 'wrong-branch'})
+        reject_record(source={**record['source'], 'edits': ['?? fictional']})
+        reject_record(run=str(tmp / 'other'))
+        print('PASS rejected mismatched original run and local edits')
+        with tempfile.TemporaryDirectory(dir=tmp) as fixture:
+            test_preserved_builds(saved, outputs, Path(fixture), command[2])
+    finally:
+        relocated.rename(repo)
+        outputs.rename(scratch)
+        saved.rename(run)
+
+
+def test_preserved_builds(run, outputs, tmp, tool):
+    """Exercise a separate full-build archive with fictional binaries."""
+    record = json.loads((run / 'record.json').read_text())
+    saved = tmp / 'private-run'
+    shutil.copytree(run, saved)
+    old = tmp / 'original-ide'
+    new = tmp / 'saved-ide'
+    (saved / 'ide').write_text(str(old) + '\n')
+    public = (saved / 'results').read_bytes()
+    expected = (saved / 'results.txt').read_bytes()
+    (saved / 'host').write_bytes(expected[len(public):])
+    (saved / 'results').write_bytes(expected)
+    status = (saved / 'status').read_text().splitlines()[2:-2]
+    status.extend(['Running 564g', 'Running exports', 'Running applications', 'Running Win64', 'PASS all'])
+    (saved / 'status').write_text('\n'.join(status) + '\n')
+    identity = json.loads((saved / 'identity.json').read_text())
+    identity.update(mode='all', run=str(saved))
+    (saved / 'identity.json').write_text(json.dumps(identity))
+    record.update(identity, result='PASS all', applications={}, ide=str(old))
+
+    def details(data):
+        return dict(bytes=len(data), sha256=sha256(data).hexdigest())
+
+    source = record['source']
+    selection = [source[key] for key in ('root', 'branch', 'git_dir', 'inode')]
+    names = ('sbmodel.pas', 'sbassets.pas', 'sbpaint.pas', 'sbcanvas.pas', 'sbwindow.pas',
+             'sketchboard.lpr', 'host/open_sketchboard.inc')
+    inputs = {name: sha256((outputs / name).read_bytes()).hexdigest() for name in names}
+    receipts = {}
+    host = 'Templot5/TEMPLOT5_OUTPUT/templot_5.exe'
+    for project, rel in [('sketchboard.lpi', 'Sketchboard/build/sketchboard'),
+                         ('OpenTemplot2026_564.lpi', host)]:
+        exe = new / rel
+        exe.parent.mkdir(parents=True)
+        exe.write_bytes(project.encode())
+        entry = details(exe.read_bytes())
+        record['applications'][rel] = entry
+        receipt = saved / (project + '.json')
+        data = dict(project=project, commit=source['commit'], selection=selection,
+                    inputs=inputs, executable=entry['sha256'])
+        receipts[receipt] = json.dumps(data).encode()
+        receipt.write_bytes(receipts[receipt])
+
+    builds = tmp / 'saved-builds'
+    shutil.copytree(outputs, builds)
+    target = 'build/win64/sketchboard.exe'
+    (builds / target).parent.mkdir()
+    (builds / target).write_bytes(b'synthetic Win64 executable')
+    win = details((builds / target).read_bytes())
+    record['outputs'][target] = win
+    win64 = (f"{win['sha256']}  {Path(record['scratch']) / target}\n"
+             f"{record['applications'][host]['sha256']}  {old / host}\n")
+    (saved / 'win64').write_text(win64)
+
+    def seal():
+        record['reports'] = {}
+        for path in saved.iterdir():
+            if path.name != 'record.json':
+                record['reports'][path.name] = details(path.read_bytes())
+        raw = json.dumps(record).encode()
+        (saved / 'record.json').write_bytes(raw)
+        return sha256(raw).hexdigest()
+
+    mapping = ['--map', record['scratch'], builds]
+
+    def accepts(digest):
+        cmd = ['python3', '-B', tool, 'verify', saved, digest, *mapping]
+        return subprocess.run(cmd, env=env, capture_output=True).returncode == 0
+
+    pin = seal()
+    assert not accepts(pin), 'Missing IDE archive accepted'
+    mapping.extend(['--map', old, new])
+    assert accepts(pin), 'Preserved IDE outputs did not resolve'
+    with damaged_file(exe, b'changed'):
+        assert not accepts(pin)
+    with damaged_file(receipt, b'changed'):
+        assert not accepts(pin)
+    assert all(path.read_bytes() == data for path, data in receipts.items())
+    print('PASS preserved binary mapping and unchanged receipts')
+    with damaged_file(saved / 'status', b'NOT RUN host archive and patch\n' + (saved / 'status').read_bytes()):
+        assert not accepts(seal()), 'Contradictory skipped checks accepted'
+    with damaged_file(saved / 'results', public):
+        assert not accepts(seal()), 'Missing host results accepted'
+    for field, wrong in [('selection', [*selection[:-1], -1]), ('inputs', {})]:
+        changed = {**json.loads(receipts[receipt]), field: wrong}
+        with damaged_file(receipt, json.dumps(changed).encode()):
+            assert not accepts(seal()), f'Conflicting {field} accepted'
+    with damaged_file(saved / 'win64', win64.splitlines(keepends=True)[1].encode()):
+        assert not accepts(seal()), 'Missing standalone Win64 output accepted'
+    for name in ('examples/willowbrook.sketchboard', 'build/paint/plan.png'):
+        with damaged_file(builds / name, b'wrong'):
+            record['outputs'][name] = details(b'wrong')
+            assert not accepts(seal()), f'Unapproved {name} accepted'
+        record['outputs'][name] = details((builds / name).read_bytes())
+    for name in ('notices.txt', 'results.txt'):
+        with damaged_file(saved / name, b'wrong'):
+            assert not accepts(seal()), f'Wrong {name} reference accepted'
+    print('PASS rejected conflicting full-build results, receipts, hashes and retained files')
+    for name in ('build/paint/willowbrook.pdf', 'build/portrait.pdf', 'build/colour.pdf', 'build/sketchboard'):
+        original = record['outputs'].pop(name)
+        with damaged_file(builds / name, None):
+            assert not accepts(seal()), f'Missing {name} accepted'
+        record['outputs'][name] = original
+    for name in ('colour.ppm', 'colour-right.ppm', 'colour-bottom.ppm'):
+        with damaged_file(saved / name, None):
+            assert not accepts(seal()), f'Missing {name} accepted'
+    print('PASS rejected missing binaries, PDFs and paper colour reports')
+
+    for name in ('guidance', 'publication', 'worktree'):
+        for invalid in ((saved / name).read_bytes() * 2, (saved / 'editor').read_bytes()):
+            with damaged_file(saved / name, invalid):
+                assert not accepts(seal()), f'Conflicting {name} accepted'
+    print('PASS rejected duplicate and substituted safeguards')
+
+    # Replay a failure after the first successful private build. Only that
+    # target has a receipt for this run, even if an older binary survives.
+    partial = tmp / 'interrupted'
+    partial.mkdir()
+    identity['run'] = str(partial)
+    (partial / 'identity.json').write_text(json.dumps(identity))
+    (partial / 'status').write_text('Running applications\n')
+    (partial / 'ide').write_text(str(new) + '\n')
+    (partial / 'scratch').write_text(str(builds) + '\n')
+    shutil.copy2(saved / 'sketchboard.lpi.json', partial)
+    subprocess.run(['python3', '-B', tool, 'finish', partial, 'FAIL applications', '1'],
+                   env=env, check=True, capture_output=True)
+    failed = json.loads((partial / 'record.json').read_text())
+    standalone = 'Sketchboard/build/sketchboard'
+    assert failed['result'] == 'FAIL applications' and failed['exit'] == 1
+    assert failed['applications'] == {standalone: details((new / standalone).read_bytes())}
+    print('PASS only completed builds recorded after a later failure')
 
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -165,8 +380,25 @@ with tempfile.TemporaryDirectory() as tmp:
         tar = Path(broken) / 'tar'
         tar.write_text('#!/bin/sh\necho "Synthetic tar failure" >&2\nexit 1\n')
         tar.chmod(0o700)
-        reject('failed extraction', 'FAIL staging', log_line='Synthetic tar failure',
-               PATH=broken + os.pathsep + env['PATH'])
+        with damaged_file(repo / 'README.md', b'local edit'):
+            run = reject('failed extraction', 'FAIL staging', log_line='Synthetic tar failure',
+                         PATH=broken + os.pathsep + env['PATH'])
+        # The extraction failed before any editor test could record its paths.
+        scratch, = (repo / 'build').glob('verify-*')
+        assert (run / 'scratch').read_text() == str(scratch) + '\n'
+        print('PASS scratch location survives failed staging')
+        record = json.loads((run / 'record.json').read_text())
+        assert record['source']['root'] == str(repo)
+        assert record['source']['commit'] == subprocess.check_output(
+            ['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip()
+        assert record['source']['tree'] == subprocess.check_output(
+            ['git', 'rev-parse', 'HEAD^{tree}'], cwd=repo, text=True).strip()
+        assert record['source']['changes']['README.md'] == sha256(b'local edit').hexdigest()
+        assert record['result'] == 'FAIL staging' and record['exit'] != 0
+        assert record['scratch'] == str(scratch) and 'git version' in record['toolchain']
+        assert record['references']['src/review/SHA256SUMS'] == sha256(
+            (repo / 'src/review/SHA256SUMS').read_bytes()).hexdigest()
+        print('PASS failed run preserves source, references and outcome')
 
     damage('licensing/AggPas.txt', None, 'FAIL notices')
     damage('licensing/README.md', b'Incomplete notices', 'FAIL notices')

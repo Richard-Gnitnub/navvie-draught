@@ -34,8 +34,18 @@ echo "Evidence: $run"
 phase=prerequisites
 result=BLOCKED
 finish() {
+    local code=$?
+    cd "$root"
+    unset GIT_CEILING_DIRECTORIES
+    if [[ $result == PASS || -f "$run/identity.json" ]]; then
+        if ! python3 -B "$tools/evidence.py" finish "$run" "$result $phase" "$code" >&3; then
+            result=FAIL
+            code=1
+        fi
+    fi
     echo "$result $phase" | tee -a "$run/status" >&3
     if [[ $result != PASS ]]; then tail -15 "$run/log" >&3; fi
+    exit "$code"
 }
 trap finish EXIT
 exec 3>&1 >"$run/log" 2>&1
@@ -52,6 +62,8 @@ if [[ $mode != all ]]; then
     echo 'NOT RUN private publication preflight and local application builds' >>"$run/status"
 fi
 echo 'NOT RUN real Templot 5 and interactive IDE checks' >>"$run/status"
+command -v python3 || { echo 'Missing prerequisite python3' >&2; exit 2; }
+python3 -B "$tools/evidence.py" start "$run" "$mode"
 display=$(setting display)
 export PATH="${display:+$display:}$PATH"
 L=${L:-/usr/lib/lazarus/3.0}
@@ -59,15 +71,18 @@ for program in git sha256sum tar python3 fpc lazbuild xvfb-run xauth Xvfb pdfinf
     command -v "$program" || { echo "Missing prerequisite $program" >&2; exit 2; }
 done
 test -d "$L/components/aggpas/src"
-git --version
-python3 --version
-printf 'Lazarus '
-lazbuild --version
-printf 'Free Pascal '
-fpc -iV
-pdfinfo -v
-pdfimages -v
-pdftoppm -v
+{
+    git --version
+    python3 --version
+    printf 'Lazarus '
+    lazbuild --version
+    printf 'Free Pascal '
+    fpc -iV
+    pdfinfo -v
+    pdfimages -v
+    pdftoppm -v
+} >"$run/toolchain" 2>&1
+cat "$run/toolchain"
 if [[ $mode != public ]]; then
     archive=${1:-$(setting archive)}
     if [[ ! -f "$archive" ]]; then
@@ -124,6 +139,7 @@ check_safeguard publication 'PASS local push, tags, deletion, policy, restricted
 step staging
 mkdir -p build
 scratch=$(mktemp -d "$root/build/verify-XXXXXXXX")
+printf '%s\n' "$scratch" >"$run/scratch"
 (cd src && tar cf - -T "$run/inputs") | tar xf - -C "$scratch"
 cp src/review/SHA256SUMS "$run/"
 cd "$scratch"
@@ -182,6 +198,7 @@ unset GIT_CEILING_DIRECTORIES
 
 if [[ $mode == all ]]; then
     step applications
+    printf '%s\n' "$ide" >"$run/ide"
     for project in Sketchboard/sketchboard.lpi Templot5/OpenTemplot2026_564.lpi; do
         test "$(realpath -e "$ide/active")" = "$root"
         "$ide/tools/worktree" build "$ide/$project"
