@@ -50,6 +50,14 @@ def source():
     index = git('ls-files', '--stage', '-z')
     if not entries or ''.join(entry[2:] + '\0' for entry in entries) != index:
         raise ValueError('incomplete Git output')
+    expected = set(records('ls-tree', '-r', '--name-only', '-z', 'HEAD'))
+    for item in edits:
+        if item[0] == 'A' or item[:2] == ' A':
+            expected.add(item[3:])
+        elif item[0] == 'D':
+            expected.discard(item[3:])
+    if expected != {entry.partition('\t')[2] for entry in entries}:
+        raise ValueError('incomplete Git output')
     for entry in entries:
         meta, name = entry.split('\t', 1)
         tag, mode, blob, stage = meta.split()
