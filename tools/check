@@ -104,6 +104,17 @@ if [[ $mode == all ]]; then
     test "$(realpath -e "$ide/active")" = "$root"
     test -z "$(git status --porcelain)"
     "$hook" --check "$head"
+    win="$ide/tools/lazarus-lazarus_4_2"
+    {
+        printf 'IDE Lazarus '
+        "$ide/tools/lazbuild.local" --version
+        printf 'IDE Free Pascal '
+        /usr/bin/fpc -iV
+        printf 'Win64 Lazarus '
+        tr -d "'" <"$win/ide/packages/ideconfig/version.inc"
+        printf 'Win64 Free Pascal '
+        "$cross" -Twin64 -Px86_64 -iV
+    } 2>&1 | tee -a "$run/toolchain"
 fi
 
 result=FAIL
@@ -207,7 +218,6 @@ if [[ $mode == all ]]; then
         cp "$ide/tools/${project##*/}.json" "$run/"
     done
     step Win64
-    win="$ide/tools/lazarus-lazarus_4_2"
     arch=x86_64-win64
     mkdir "$scratch/build/win64"
     (cd "$scratch" && "$cross" -MObjFPC -Twin64 -Px86_64 -Scghi -Cirot -dLCL -dLCLwin32 \

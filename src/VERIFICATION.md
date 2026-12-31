@@ -32,6 +32,8 @@ Keep the original `Record SHA-256` from the command output in a separate trusted
 
 The checker compares tracked files with the Git index before testing and again before recording success. It records visible edits and which edited files are executable. Hidden index flags, unreported byte or executable changes and unsupported entries block capture. Incomplete Git output, warnings and unsupported paths also block capture. Inspect the affected checkout before retrying.
 
+Capture and recovery require one version per tool, matching the run log. Host and full runs also need the approved 564g ZIP digest and a successful check of the same path in both the log and host report. Recovery does not reopen the ZIP. Full runs additionally record the IDE builder and native compiler versions, the Win64 Lazarus units version and the cross-compiler version. If an older run lacks this evidence, keep it unchanged and repeat the check on the intended revision.
+
 Capture and recovery both require [the expected PDF reports](#export-checks). Each orientation needs a single page count, size and rotation, with one unrotated page. All 20 images and 20 soft masks must have distinct listing numbers and appear on page 1. The centre, right and bottom paper samples must match the expected colour.
 
 Before an authorised move preserve the entire run directory and its scratch directory. For a full build also preserve both executables under their original paths relative to the IDE root. Keep the original receipts unchanged. Record each old and new location privately. Never commit or upload these records.
