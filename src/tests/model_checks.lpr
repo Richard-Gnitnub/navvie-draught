@@ -67,7 +67,7 @@ var
   Before: string;
   Rejected: Boolean;
 begin
-  Doc := NewDrawing;
+  Doc := NewDrawing(297,210);
   Track := GetJSON(TrackJSON) as TJSONObject;
   try
     RefreshTrack(Doc, Track);

@@ -29,8 +29,10 @@ procedure TransformItem(Obj: TJSONObject; const M: TSBMatrix);
 procedure CheckTransform(const M: TSBMatrix);
 procedure CheckItem(Obj: TJSONObject; Level: Integer; var Total: TItemTotals; Mode: TItemCheck);
 procedure CheckPage(W,H: Double);
+procedure CheckPaper(Paper: TJSONObject);
+function PaperSettings(Doc: TJSONObject): TJSONObject;
 procedure CheckPlacement(X,Y,Scale: Double);
-function NewDrawing: TJSONObject;
+function NewDrawing(W: Integer = 260; H: Integer = 180): TJSONObject;
 procedure RefreshTrack(Doc, Track: TJSONObject);
 function LoadDrawing(const FileName: string): TJSONObject;
 function ParseDrawing(const Data: string): TJSONObject;
@@ -44,7 +46,8 @@ procedure AtomicWrite(const FileName: string; Data: TStream);
 implementation
 
 uses {$IFDEF WINDOWS}Windows,{$ENDIF}
-  SysUtils, Math, base64, jsonparser, jsonscanner, LazUTF8, FPReadJPEG;
+  SysUtils, Math, base64, jsonparser, jsonscanner, LazUTF8, FPReadJPEG,
+  XMLUtils, XMLReader, XMLTextReader;
 
 const
   MaxPicture = 16 * 1024 * 1024;
@@ -76,9 +79,9 @@ begin
     Obj.Arrays['transform'] := TJSONArray.Create([A, B, C, D, TX, TY]);
 end;
 
-function NewDrawing: TJSONObject;
+function NewDrawing(W,H: Integer): TJSONObject;
 begin
-  Result := TJSONObject.Create(['version', 1, 'page', TJSONArray.Create([297, 210]),
+  Result := TJSONObject.Create(['version', 1, 'page', TJSONArray.Create([W, H]),
     'track', TJSONNull.Create, 'placement', TJSONArray.Create([0, 0, 1]),
     'items', TJSONArray.Create]);
 end;
@@ -186,7 +189,29 @@ end;
 
 procedure CheckPage(W,H: Double);
 begin
-  Require(InRange(W,25,600) and InRange(H,25,600), 'Invalid page size.');
+  // Saved version 1 sheets may be smaller than the custom entry limit.
+  Require(InRange(W,25,10000) and InRange(H,25,10000), 'Invalid page size.');
+end;
+
+function PaperSettings(Doc: TJSONObject): TJSONObject;
+begin
+  if Doc.Find('paper')<>nil then Exit(Doc.Objects['paper'].Clone as TJSONObject);
+  Result := TJSONObject.Create(['margins',TJSONArray.Create([5,5,5,5]),'spacing',20,'colour','#ffffff',
+    'guides',False,'snap',False]);
+end;
+
+procedure CheckPaper(Paper: TJSONObject);
+var I: Integer; M: TJSONArray;
+begin
+  Require((Paper.Count=5) and (Paper.Find('snap') is TJSONBoolean) and
+    (Paper.Find('guides') is TJSONBoolean),'Invalid paper settings.');
+  Require((Paper.Find('colour') is TJSONString) and (Paper.Strings['colour']<>'none'),
+    'Use a page colour such as #ffffff.');
+  CheckColour(Paper,'colour');
+  M := Paper.Arrays['margins'];
+  Require(M.Count=4,'Expected four margins.');
+  for I:=0 to 3 do Require(Numeric(M[I],0.5,100),'Margins must be 0.5 to 100 mm.');
+  Require(Numeric(Paper.Find('spacing'),5,250),'Guide spacing must be 5 to 250 mm.');
 end;
 
 procedure CheckPlacement(X,Y,Scale: Double);
@@ -273,7 +298,10 @@ var
   Total: TItemTotals;
   X1, Y1, X2, Y2: Double;
 begin
-  CheckVersion(Doc, 5);
+  if (Doc<>nil) and (Doc.Find('paper')<>nil) then begin
+    CheckVersion(Doc,6);
+    CheckPaper(Doc.Objects['paper']);
+  end else CheckVersion(Doc,5);
   P := Doc.Arrays['page'];
   Require((P.Count=2) and (P[0] is TJSONNumber) and (P[1] is TJSONNumber), 'Invalid page size.');
   CheckPage(P.Floats[0],P.Floats[1]);
@@ -301,8 +329,167 @@ begin
   end;
 end;
 
+// Read paper properties only. Never interpret embedded objects as page settings.
+procedure ReadSheetXML(const Data,Root: string; Fields: TStrings);
+const
+  Properties: array[0..10] of string = ('PageWidth','PageHeight','PageColor','MarginLeft',
+    'MarginTop','MarginRight','MarginBottom','GridSize','IsDefaultPage','SnapToGrid','ShowMargins');
+var
+  Stream: TStringStream;
+  Settings: TXMLReaderSettings;
+  Reader: TXMLTextReader;
+  Key,S: string;
+  I: Integer;
+begin
+  Stream := TStringStream.Create(Data);
+  Settings := TXMLReaderSettings.Create;
+  try
+    Settings.DisallowDoctype := True;
+    Settings.MaxChars := MaxDrawing;
+    Reader := TXMLTextReader.Create(Stream,'',Settings);
+    try
+      while Reader.Read do begin
+        Require(Reader.Depth<64,'SK9 XML nested too deeply.');
+        if Reader.NodeType<>ntElement then Continue;
+        if Reader.Depth=0 then begin
+          Require(Reader.Name=UnicodeString(Root),'Wrong SK9 stream.');
+          if Root='Page' then Require(Reader.GetAttribute('Index')='1','Expected page 1.');
+        end else if Reader.Depth=1 then begin
+          Key := UTF8Encode(Reader.Name);
+          for I:=0 to High(Properties) do begin
+            S := Properties[I];
+            if (Root='Document') and (I<8) then S := 'Default'+S;
+            if Key<>S then Continue;
+            Require(Fields.IndexOfName(Key)<0,'Duplicate SK9 property.');
+            S := Trim(UTF8Encode(Reader.ReadString));
+            Require((Reader.NodeType=ntEndElement) and (Length(S) in [1..64]),'Invalid SK9 property.');
+            Fields.Values[Key] := S;
+            Break;
+          end;
+        end;
+      end;
+    finally
+      Reader.Free;
+    end;
+  finally
+    Settings.Free;
+    Stream.Free;
+  end;
+end;
+
+procedure ReadSheetStreams(const Data: string; Fields: TStrings);
+type
+  TEntry = record
+    Offset,Size: QWord;
+    Name: string;
+  end;
+var
+  S: TStringStream;
+  Directory: QWord;
+  Entries: array of TEntry;
+  Count,N: Cardinal;
+  I,J: Integer;
+  Index,Page: string;
+begin
+  Require(Copy(Data,1,6)='STOR'#1#1,'Expected an SK9 drawing.');
+  S := TStringStream.Create(Data);
+  try
+    S.Position := 6;
+    Directory := LEtoN(S.ReadQWord);
+    Require((Directory>=14) and (Directory<QWord(S.Size)),'Invalid SK9 directory.');
+    S.Position := Directory;
+    Count := LEtoN(S.ReadDWord);
+    Require((Count>=2) and (Count<=1024),'Invalid SK9 stream count.');
+    SetLength(Entries,Count);
+    for I:=0 to High(Entries) do with Entries[I] do begin
+      Offset := LEtoN(S.ReadQWord);
+      Size := LEtoN(S.ReadQWord);
+      N := LEtoN(S.ReadDWord);
+      Require((N>0) and (N<=255) and (Offset>=14) and (Offset<=QWord(S.Size))
+        and (Size<=QWord(S.Size)-Offset),'Invalid SK9 stream bounds.');
+      SetLength(Name,N);
+      S.ReadBuffer(Name[1],N);
+    end;
+    for I:=0 to High(Entries) do with Entries[I] do begin
+      Require((Offset>=QWord(S.Position)) or (Offset+Size<=Directory),'Stream overlaps SK9 directory.');
+      for J:=0 to I-1 do begin
+        Require(Name<>Entries[J].Name,'Duplicate SK9 stream.');
+        Require((Offset>=Entries[J].Offset+Entries[J].Size) or
+          (Offset+Size<=Entries[J].Offset),'Overlapping SK9 streams.');
+      end;
+      if Name='Index.xml' then Index := Copy(Data,Offset+1,Size);
+      if Name='Page0001.xml' then Page := Copy(Data,Offset+1,Size);
+    end;
+    Require((Index<>'') and (Page<>''),'Missing SK9 index or page.');
+    ReadSheetXML(Index,'Document',Fields);
+    ReadSheetXML(Page,'Page',Fields);
+  finally
+    S.Free;
+  end;
+end;
+
+function ReadSK9Page(const Data: string): TJSONObject;
+const Sides: array[0..3] of string = ('Left','Top','Right','Bottom');
+var
+  Fields: TStringList;
+  Paper: TJSONObject;
+  Prefix,Colour: string;
+  Format: TFormatSettings;
+  I: Integer;
+  function Flag(const Key: string): Boolean;
+  begin
+    if Fields.IndexOfName(Key)<0 then Exit(False);
+    Result := SameText(Fields.Values[Key],'True');
+    Require(Result or SameText(Fields.Values[Key],'False'),'Invalid SK9 flag.');
+  end;
+
+  function Measure(const Key: string; Fallback: Double): Double;
+  begin
+    if Fields.IndexOfName(Prefix+Key)<0 then Exit(Fallback);
+    Result := StrToFloat(Fields.Values[Prefix+Key],Format);
+  end;
+begin
+  Format := DefaultFormatSettings;
+  Format.DecimalSeparator := '.';
+  Fields := TStringList.Create;
+  try
+    Fields.CaseSensitive := True;
+    try
+      ReadSheetStreams(Data,Fields);
+    except
+      on E: EXMLReadError do raise EConvertError.Create('Invalid SK9 XML.');
+      on E: EReadError do raise EConvertError.Create('Truncated SK9 directory.');
+    end;
+    Prefix := '';
+    if Flag('IsDefaultPage') then Prefix := 'Default';
+    Result := NewDrawing;
+    try
+      Result.Arrays['page'] := TJSONArray.Create([Measure('PageWidth',0),Measure('PageHeight',0)]);
+      Paper := PaperSettings(Result);
+      Result.Objects['paper'] := Paper;
+      for I:=0 to 3 do Paper.Arrays['margins'].Floats[I] := Measure('Margin'+Sides[I],5);
+      Paper.Floats['spacing'] := Measure('GridSize',20);
+      Paper.Booleans['snap'] := Flag('SnapToGrid');
+      Paper.Booleans['guides'] := Flag('ShowMargins');
+      Colour := Fields.Values[Prefix+'PageColor'];
+      if Colour<>'' then begin
+        Require((Length(Colour)=9) and (Copy(Colour,1,3)='$00'),'Invalid SK9 colour.');
+        Paper.Strings['colour'] := '#'+Copy(Colour,8,2)+Copy(Colour,6,2)+Copy(Colour,4,2);
+      end;
+      ValidateDrawing(Result);
+    except
+      Result.Free;
+      raise;
+    end;
+  finally
+    Fields.Free;
+  end;
+end;
+
 function LoadDrawing(const FileName: string): TJSONObject;
 begin
+  if SameText(ExtractFileExt(FileName),'.sk9') then
+    Exit(ReadSK9Page(ReadBytes(FileName,MaxDrawing)));
   Result := ParseDrawing(ReadBytes(FileName, MaxDrawing));
 end;
 
@@ -379,6 +566,7 @@ procedure SaveDrawing(Doc: TJSONObject; const FileName: string);
 var
   S: TStringStream;
 begin
+  Require(SameText(ExtractFileExt(FileName),'.sketchboard'),'Save to a separate .sketchboard file.');
   ValidateDrawing(Doc);
   S := TStringStream.Create(Doc.AsJSON);
   try

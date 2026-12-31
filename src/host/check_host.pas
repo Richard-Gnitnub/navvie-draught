@@ -15,10 +15,11 @@ type
     procedure sb_show_hide_items_on_pad_menu_entryClick(Sender: TObject);
   end;
   {$IFNDEF SB_LCL}
+  ENoCalculatedTrack = class(Exception);
   TCaptureTrack = function: TJSONObject;
   TUpdateArtwork = procedure(Available: Boolean);
   sbwindow = class
-    class procedure OpenSketchboard(Owner: TComponent; Capture: TCaptureTrack; Update: TUpdateArtwork);
+    class procedure OpenSketchboard(Owner: TComponent; Capture: TCaptureTrack; Update: TUpdateArtwork; AllowBlank: Boolean);
     class function HasTrackpadArtwork: Boolean;
     class procedure SetTrackpadVisibility(Enabled: Boolean);
   end;
@@ -90,7 +91,7 @@ begin
   Result := not cancelled;
 end;
 {$ELSE}
-class procedure sbwindow.OpenSketchboard(Owner: TComponent; Capture: TCaptureTrack; Update: TUpdateArtwork);
+class procedure sbwindow.OpenSketchboard(Owner: TComponent; Capture: TCaptureTrack; Update: TUpdateArtwork; AllowBlank: Boolean);
 begin
   Assert(Owner = pad_form);
   readTrack := Capture;

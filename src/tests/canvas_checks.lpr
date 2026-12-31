@@ -15,6 +15,8 @@ type
     procedure CheckBounds(L,T,R,B: Double);
     procedure CheckDrawing;
     procedure CheckTransforms;
+    procedure CheckSnap;
+    procedure CheckGuideView;
     procedure CheckHits;
     procedure CheckLayers;
     procedure CheckTrack;
@@ -111,9 +113,55 @@ begin
   Near(SelectionBounds.Top,11);
 end;
 
+procedure TTestCanvas.CheckGuideView;
+var Paper: TJSONObject; X,Y: Integer; Seen: Boolean;
+begin
+  Replace(NewDrawing(10000,5000));
+  Paper := PaperSettings(Doc);
+  Paper.Floats['spacing'] := 5;
+  Paper.Booleans['guides'] := True;
+  Doc.Objects['paper'] := Paper;
+  Paint;
+  Seen := False;
+  // A single scan line can fall between the dots of every vertical guide.
+  for Y:=200 to 211 do
+    for X:=100 to 140 do
+      if Canvas.Pixels[X,Y]<>clWhite then Seen := True;
+  Assert(Seen,'No guides on large sheet');
+  Preview := True;
+  Paint;
+  for Y:=200 to 211 do
+    for X:=100 to 140 do Assert(Canvas.Pixels[X,Y]=clWhite,'Guides in preview');
+  Preview := False;
+end;
+
+procedure TTestCanvas.CheckSnap;
+var VisibleGrid: Boolean; Paper: TJSONObject; Rev: QWord;
+begin
+  for VisibleGrid:=False to True do begin
+    Replace(NewDrawing(297,210));
+    Paper := PaperSettings(Doc);
+    Paper.Booleans['snap'] := True;
+    Paper.Booleans['guides'] := VisibleGrid;
+    Doc.Objects['paper'] := Paper;
+    Choose(stRect);
+    Drag(74,116,187,150);
+    CheckBounds(20,40,80,60);
+    // Grab four pixels inside the corner and move 20 mm on both axes.
+    Drag(186,146,226,186);
+    CheckBounds(20,40,100,80);
+    Undo;
+    SelectAll;
+    MarkSaved;
+    Rev := Revision;
+    Drag(120,130,124,130);
+    Assert((Revision=Rev) and not Modified and (RedoStack.Count=1),'Stationary snap changed history');
+  end;
+end;
+
 procedure TTestCanvas.CheckTransforms;
 begin
-  Replace(NewDrawing);
+  Replace(NewDrawing(297,210));
   Choose(stRect);
   Drag(70,90,150,130);
   Drag(150,130,190,150);
@@ -181,7 +229,7 @@ begin
   Tap(230,250);
   Assert(Selected=nil,'Nested transforms caught a distant click');
 
-  Replace(NewDrawing);
+  Replace(NewDrawing(297,210));
   Choose(stRect);
   Drag(70,90,150,130);
   Choose(stEllipse);
@@ -202,7 +250,7 @@ end;
 procedure TTestCanvas.CheckLayers;
 var Before: string;
 begin
-  Replace(NewDrawing);
+  Replace(NewDrawing(297,210));
   Choose(stRect);
   Drag(70,90,150,130);
   Choose(stEllipse);
@@ -245,7 +293,7 @@ var
   Before: string;
   Rejected: Boolean;
 begin
-  Replace(NewDrawing);
+  Replace(NewDrawing(297,210));
   Track := GetJSON(Initial) as TJSONObject;
   try
     UpdateTrack(Track);
@@ -295,7 +343,7 @@ var
   J: TJPEGImage;
   I: Integer;
 begin
-  Replace(NewDrawing);
+  Replace(NewDrawing(297,210));
   B := TBitmap.Create;
   J := TJPEGImage.Create;
   try
@@ -392,8 +440,11 @@ begin
     Board.SetBounds(0,0,654,480);
     Window.Show;
     Application.ProcessMessages;
+    Board.Replace(NewDrawing(297,210));
     Board.CheckDrawing;
     Board.CheckTransforms;
+    Board.CheckSnap;
+    Board.CheckGuideView;
     Board.CheckHits;
     Board.CheckLayers;
     Board.CheckTrack;

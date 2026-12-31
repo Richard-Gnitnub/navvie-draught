@@ -39,7 +39,7 @@ Scenery groups start in front of the track on the page. **Send back** and **Brin
 
 Open `sketchboard.lpi` in Lazarus, build and run. Click **Open Willowbrook example** on the empty sheet. Move the goods shed, try **Undo**, add a label, switch to **Preview** and export a PDF. Save your own copy as a `.sketchboard` file. The fictional station uses DejaVu Sans and DejaVu Serif. Local font substitution can change the appearance of labels.
 
-The project uses LCL, LazUtils, the Lazarus AggPas sources and the Free Pascal JSON, imaging and PDF units. The project includes the unit path `$(LazarusDir)/components/aggpas/src`. Use a Lazarus installation with sources and the matching FPC packages. The tested versions are Lazarus 3.0 and FPC 3.2.2. A standalone Linux build can also be run from this directory.
+The project uses LCL, LazUtils, the Lazarus AggPas sources and the Free Pascal JSON, XML, imaging and PDF units. The project includes the unit path `$(LazarusDir)/components/aggpas/src`. Use a Lazarus installation with sources and the matching FPC packages. The tested versions are Lazarus 3.0 and FPC 3.2.2. A standalone Linux build can also be run from this directory.
 
 ```sh
 lazbuild --widgetset=gtk2 sketchboard.lpi
@@ -52,7 +52,7 @@ Run without arguments for an empty page or pass a drawing path to reopen a saved
 
 These controls are available when Sketchboard runs inside the patched 564g build.
 
-1. Click **Sketchboard** on the Trackpad or **Program › Show sketchboard**. The editor fits the current background templates and visible, calculated control to an A4 landscape sheet. You can leave both windows open.
+1. Click **Sketchboard** on the Trackpad or **Program › Show sketchboard**. The editor fits the current background templates and visible, calculated control to the usual 260 × 180 mm page. If there is no calculated track, the status bar explains why and you can still open or start a drawing. You can leave both windows open.
 2. Draw a platform, sign or building beside the track. Leave **Show on Trackpad** checked and click **Back to Trackpad**. The same artwork appears under the live track as you pan and zoom. The page background and copied rails stay in the editor. All returned artwork sits underneath the live templates, even if placed in front on the printed sheet.
 3. Press **Alt+End** on the Trackpad to hide the artwork. The editor checkbox follows this setting. You can keep editing while hidden. Press **Alt+End** again to show the latest version. Open **Sketchboard** again to resume with the same drawing and undo history.
 4. Change the track in Templot. In Sketchboard, choose **Refresh track** or press Ctrl+R. This replaces the track snapshot in place. Existing artwork keeps its model position. Undo reverses the refresh. Sketchboard never edits the track.
@@ -78,21 +78,30 @@ Closing the linked window hides it until you reopen it in the same session. **Ne
 | View | Scroll to zoom. Drag with the middle button or Pan. Ctrl+0 fits the page. F6 toggles preview. Escape returns from preview. |
 | History and files | Ctrl+Z undoes and Ctrl+Y redoes. Ctrl+N starts a drawing. Ctrl+O opens. Ctrl+S saves. Ctrl+Shift+S saves a copy. |
 
-Choose A5, A4, A3, A2 or Letter in either orientation. **PDF** exports one page with vector track, lines, curves and shapes. Pictures and lettering use embedded images with transparency. PDF text cannot be selected. **PNG** exports at 300 dpi. Keep the editable file for later changes.
+### Set up the page
+
+- **New** starts with the current trackplan in Templot or an empty page when working standalone. **New blank** in Templot skips capture. **Open** uses the saved page and any saved snapshot without refreshing from the current BOX.
+- Choose Usual, A5, A4, A3, A2 or Letter. Click the orientation to swap the dimensions. For a custom page choose **Page setup**, enter each dimension in millimetres (50 to 10,000) and choose **Apply page**. Previously saved dimensions down to 25 mm remain usable.
+- Set each margin from 0.5 to 100 mm and guide spacing from 5 to 250 mm. Choose a paper colour or type #RRGGBB. **Show guides** displays the margin frame when it fits and a grid from the top left. At low zoom, only major grid lines appear. **Snap to guides** works even when hidden. Guides appear only while editing. Apply settings before leaving the panel. A rejected entry restores the last usable values. **Hide panel** makes more room to draw.
+- **Add title** selects the Title style. Click on the page to place the lettering. Double-click the title to edit it later.
+- **Open** also accepts SK9 files for **page settings only**. This starts a separate sheet. SK9 artwork, fonts, trackplan and links remain in the original file and are not loaded. Save your new work separately as a `.sketchboard` drawing. Keep the original SK9 for its contents.
+
+**PDF** exports one page with vector track, lines, curves and shapes. Pictures and lettering use embedded images with transparency. PDF text cannot be selected. **PNG** exports at 300 dpi up to 64 megapixels. Use PDF for larger pages. Keep the editable file for later changes.
 
 ## Code and drawing format
 
 - `sbwindow.pas` owns the Lazarus form, prompts and callbacks for capture and display. `sbcanvas.pas` handles gestures, selection, groups, order and history.
 - `sbassets.pas` builds the scenery as independent groups of ordinary vector objects. A saved drawing includes every part, so reopening it needs no separate scenery file.
 - `sbmodel.pas` handles validation, geometry, snapshots and file replacement. `sbpaint.pas` draws the page, projects artwork onto the Trackpad and exports PNG and PDF.
-- `.sketchboard` version 1 is UTF-8 JSON with five fields. `version` is 1, `page` is [width,height] in millimetres, `track` is null or a snapshot, `placement` holds [originX,originY,scale] and `items` is an ordered array.
+- `.sketchboard` version 1 is UTF-8 JSON with five required fields. `version` is 1, `page` is [width,height] in millimetres, `track` is null or a snapshot, `placement` holds [originX,originY,scale] and `items` is an ordered array.
+- Optional `paper` settings store `colour`, four `margins` in left, top, right, bottom order, guide `spacing` in millimetres and independent `guides` and `snap` flags. Without them the page is white with 5 mm margins, 20 mm spacing and both switches off. Older builds that enforce exactly five fields cannot read drawings with these settings.
 - A snapshot has `version` 1, `rails` and `sleepers`. Each path contains integer [x,y] points in hundredths of a model millimetre with Y upwards. Paper coordinates start at the top left. They are [originX + x × scale / 100, originY − y × scale / 100]. Artwork with `behind` true draws before the track.
 - Each item has a `kind`. Optional `transform` [a,b,c,d,tx,ty] maps a local point to [a×x+c×y+tx,b×x+d×y+ty]. The default is identity. Group children inherit their parent's transform and opacity. Colour values use #RRGGBB or `none`. Opacity is 0 to 1.
 - A `line`, `rect` or `ellipse` has two `points`, a `curve` three and a `polygon` at least three. Styles include `stroke`, `width` in mm and `fill`. A `text` item has one top-left point, `text`, `font`, `size` in points and optional `bold`. An `image` has opposite corners and base64 `data`. A `group` has nested `items`.
 
 A drawing is limited to 64 MiB, one million track vertices, 10,000 objects, 24 object levels and 50,000 points per polygon. Pictures are limited to 16 MiB and 16 megapixels each, 64 megapixels combined. Save validates the drawing, flushes a temporary file in the same directory and replaces the destination. There is no autosave. Save before closing the application.
 
-Legacy SK9 files, automatic BOX attachment, track editing, clearance calculations, custom library management and 3D are outside this revision. See [verification](VERIFICATION.md). This is an illustration tool.
+Full SK9 exchange, automatic BOX attachment, track editing, clearance calculations, custom library management and 3D are outside this revision. See [verification](VERIFICATION.md). This is an illustration tool.
 
 ## Licence
 

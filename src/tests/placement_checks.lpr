@@ -11,6 +11,7 @@ type
   TPlacementCanvas = class(TSketchCanvas)
     procedure CheckCancel;
     procedure CheckGesture;
+    procedure CheckSnapOutside;
     procedure CheckScale;
     procedure CheckLimits;
     procedure CheckSmallScale;
@@ -104,6 +105,22 @@ begin
   Assert((Items.Count=1) and (Items.Objects[0].AsJSON=First),'Undo lost first copy');
   Undo(True);
   Assert(Doc.AsJSON=Both,'Redo changed artwork');
+end;
+
+procedure TPlacementCanvas.CheckSnapOutside;
+var Rev: QWord;
+begin
+  Replace(ParseDrawing('{"version":1,"page":[297,210],"placement":[0,0,1],"track":null,'+
+    '"paper":{"margins":[5,5,5,5],"spacing":100,"colour":"#ffffff","guides":false,"snap":true},"items":[]}'));
+  ZoomBy(2,Point(327,240));
+  MouseDown(mbMiddle,[],250,200);
+  MouseMove([ssMiddle],281,184);
+  MouseUp(mbMiddle,[],281,184);
+  Rev := Revision;
+  PickScenery(scShed);
+  DropScenery(Point(164,464)); // (100,165) snaps to (100,200), below the viewport.
+  Assert((Revision=Rev) and not Modified and not Placing and (Items.Count=0)
+    and (UndoStack.Count=0),'Offscreen snapped centre committed');
 end;
 
 procedure TPlacementCanvas.CheckScale;
@@ -387,8 +404,10 @@ begin
     Board.SetBounds(0,0,654,480);
     Window.Show;
     Application.ProcessMessages;
+    Board.Replace(NewDrawing(297,210));
     Board.CheckCancel;
     Board.CheckGesture;
+    Board.CheckSnapOutside;
     Board.CheckScale;
     Board.CheckLimits;
     Board.CheckSmallScale;
