@@ -118,6 +118,22 @@ with tempfile.TemporaryDirectory() as tmp:
     assert clean['owner'] == task.owner() and clean['head'] == tip and clean['branch'] == 'feature'
     assert clean['classification'] == 'integrated' and clean['ancestor'] is True
 
+    monitor = tools / 'monitor'
+    monitor.write_text('#!/bin/sh\ntouch "$0.called"\nprintf "token\\0/\\0"\n')
+    monitor.chmod(0o755)
+    git(repo, 'config', 'core.fsmonitor', monitor)
+    assert inspect()['classification'] == 'integrated'
+    git(repo, 'config', '--unset', 'core.fsmonitor')
+
+    intended = task / 'pending file'
+    intended.write_text('new content')
+    git(task, 'add', '-N', intended.name)
+    visible = inspect()
+    assert visible['classification'] == 'active' and 'local changes' in visible['blockers']
+    assert visible['tracked'] == visible['mismatched'] == 1 and not visible.get('incomplete')
+    git(task, 'restore', '--staged', intended.name)
+    intended.unlink()
+
     git(task, 'branch', '-m', 'unexpected')
     switched = inspect(success=False)
     assert switched['classification'] == 'uncertain' and 'unexpected identity' in switched['blockers']
@@ -168,8 +184,8 @@ with tempfile.TemporaryDirectory() as tmp:
     inspection_env['REAL_GIT'] = shutil.which('git')
     for match, fault in [('status', 'echo "warning: could not open directory" >&2; exit 0'),
                          ('status', 'printf "?? truncated"; exit 0'),
-                         ('core.fsmonitor=false*status', 'printf "?? extra\\0"; exit 0'),
-                         ('core.fsmonitor=false*status', 'exit 1')]:
+                         ('core.trustctime=true*status', 'printf "?? extra\\0"; exit 0'),
+                         ('core.trustctime=true*status', 'exit 1')]:
         wrapper.write_text(f'#!/bin/sh\ncase "$*" in *{match}*) {fault};; esac\nexec "$REAL_GIT" "$@"\n')
         incomplete = inspect(success=False)
         assert incomplete['classification'] == 'uncertain' and incomplete['tracked'] is None
@@ -346,4 +362,63 @@ with tempfile.TemporaryDirectory() as tmp:
     assert evidence.read_bytes() == selection
     run('status', success=False)
     assert not (root / 'active').exists()
+
+    # Reach the real IDE probe through the selector and publication guard. This
+    # disposable repository has no notices, so it stops before any build.
+    commands = repo / 'tools'
+    commands.mkdir()
+    modes = {'src/' + name: '100644' for name in units + [
+        'host/open_sketchboard.inc', 'sketchboard.lpr', 'host/564g.patch', 'examples/willowbrook.sketchboard']}
+    for name in ('check', 'check-all', 'check-publication', 'worktree', 'evidence.py'):
+        shutil.copy(SOURCE / name, commands / name)
+        modes['tools/' + name] = '100644' if name == 'evidence.py' else '100755'
+    git(repo, 'add', 'tools')
+    git(repo, '-c', 'user.name=Developer', '-c', 'user.email=dev@example.invalid', 'commit', '-m', 'fixture')
+    git(repo, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+    hooks = repo / '.git/hooks'
+    hook = hooks / 'pre-push'
+    shutil.copy(commands / 'check-publication', hook)
+    register = root / 'fixture.csv'
+    register.write_text('Path inside SYNTHETIC_RESERVE,,,,,,SHA-256\n' + ''.join(
+        f'item{i}.pas,,,,,,{hashlib.sha256(str(i).encode()).hexdigest()}\n' for i in range(247)))
+    policy = hooks / 'publication.json'
+    policy.write_text(json.dumps(dict(remote=cfg['remote'], register=str(register), files=modes,
+                                      sha256=hashlib.sha256(register.read_bytes()).hexdigest(),
+                                      guard_sha256=hashlib.sha256(hook.read_bytes()).hexdigest())))
+    git(repo, 'config', 'navvie.publicationSHA256', hashlib.sha256(policy.read_bytes()).hexdigest())
+    run('select', repo)
+    archive = root / 'fixture.zip'
+    archive.write_bytes(b'fixture')
+    native = tools / 'native compiler'
+    git(repo, 'config', 'navvie.native', native)
+    git(repo, 'config', 'navvie.cross', tools / 'cross')
+    (tools / 'components/aggpas/src').mkdir(parents=True)
+    for program in ('unzip', 'Xvfb', 'xauth', 'xvfb-run'):
+        (tools / program).symlink_to('/bin/false')
+    for program, version in [('lazbuild.local', '3.0'), ('cross', '3.4.0'), ('fpc', '3.2.2'), ('lazbuild', '3.0'),
+                             ('pdfinfo', '24.02.0'), ('pdfimages', '24.02.0'), ('pdftoppm', '24.02.0')]:
+        probe = tools / program
+        probe.write_text(f'#!/bin/sh\necho {version}\n')
+        probe.chmod(0o755)
+    inc = tools / 'lazarus-lazarus_4_2/ide/packages/ideconfig/version.inc'
+    inc.parent.mkdir(parents=True)
+    inc.write_text("'4.2'\n")
+
+    def probe_build():
+        result = subprocess.run([commands / 'check-all', archive], cwd=repo,
+                                env=dict(inspection_env, L=str(tools)), capture_output=True, text=True)
+        assert result.returncode, 'Incomplete fixture reported success'
+        return Path(result.stdout.splitlines()[0].removeprefix('Evidence: '))
+
+    missing = probe_build()
+    assert (missing / 'status').read_text().endswith('BLOCKED prerequisites\n')
+    assert f'Invalid IDE compiler: {native}' in (missing / 'log').read_text().splitlines()
+    native.write_text('#!/bin/sh\ntest "$1" = -iV || exit 1\necho 9.8.7\n')
+    native.chmod(0o755)
+    checked = probe_build()
+    record = json.loads((checked / 'record.json').read_text())
+    assert record['result'] == 'FAIL notices', (checked / 'log').read_text().splitlines()[-4:]
+    assert 'IDE Free Pascal 9.8.7' in record['toolchain'].splitlines()
+    assert 'IDE Free Pascal 9.8.7' in (checked / 'log').read_text().splitlines()
+
     print('PASS explicit selection, dirty task, clean main, both targets, patch drift and removal')

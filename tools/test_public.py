@@ -195,12 +195,12 @@ def test_preserved_builds(run, outputs, tmp, tool):
     archive_line = archive_hash + b'  ' + archive + b'\n'
     archive_ok = archive + b': OK\n'
     common = record['toolchain']
-    private = ('IDE Lazarus 3.0\nIDE Free Pascal 3.2.2\n'
+    private = ('IDE Lazarus 3.0\nIDE Free Pascal 9.8.7\n'
                'Win64 Lazarus 4.2\nWin64 Free Pascal 3.4.0\n')
     record['toolchain'] = common + private
     (saved / 'toolchain').write_text(record['toolchain'])
     build_log = (saved / 'log').read_bytes().replace(common.encode(), record['toolchain'].encode(), 1)
-    ide_banner = b'Free Pascal Compiler version 3.2.2\nTarget OS: Linux for x86-64\n'
+    ide_banner = b'Free Pascal Compiler version 9.8.7\nTarget OS: Linux for x86-64\n'
     win_banner = b'Free Pascal Compiler version 3.4.0\n(1002) Target OS: Win64 for x64\n'
     build_log += (b'Building Sketchboard/sketchboard.lpi\n' + ide_banner +
                   b'Building Templot5/OpenTemplot2026_564.lpi\n' + win_banner)
@@ -312,7 +312,8 @@ def test_preserved_builds(run, outputs, tmp, tool):
     with damaged_file(saved / 'log', wrong_log + archive_line + archive_ok):
         assert not accepts(seal()), 'Different compiler in log accepted'
     for banner, wrong in ((win_banner, win_banner.replace(b'3.4.0', b'3.2.2')),
-                          (ide_banner, ide_banner.replace(b'3.2.2', b'3.4.0'))):
+                          (win_banner, win_banner.replace(b'3.4.0', b'9.8.7')),
+                          (ide_banner, ide_banner.replace(b'9.8.7', b'3.4.0'))):
         wrong_log = build_log.replace(banner, wrong)
         with damaged_file(saved / 'log', wrong_log + archive_line + archive_ok):
             assert not accepts(seal()), 'Compiler version for another target accepted'

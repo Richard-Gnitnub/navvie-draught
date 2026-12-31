@@ -34,7 +34,7 @@ Use a trusted checkout on Linux with the repository-local `navvie.ide` setting p
 tools/inspect-worktrees --main "$main_commit" --expect "$task" "$branch" "$task_commit"
 ```
 
-Keep the JSON report private. It identifies the primary repository, compares each exact tip to local `origin/main` and reports filesystem ownership, both status scans, index discrepancies, ignored bytes, locks, activity and recorded PyCharm selection. The inspector compares index listings with and without flags and checks the paths against `HEAD` adjusted for staged additions and deletions. Use `lsof` with `-Q` and `-Fp` support and visibility of the relevant processes. Open files include working directories. Missing tools, unconfirmed identities and incomplete checks return nonzero. Treat the whole inspection as incomplete on failure.
+Keep the JSON report private. It identifies the primary repository, compares each exact tip to local `origin/main` and reports filesystem ownership, both status scans, index discrepancies, ignored bytes, locks, activity and recorded PyCharm selection. Both status scans disable Git’s filesystem monitor. The second also checks change times. The inspector compares index listings with and without flags and checks the paths against `HEAD` adjusted for staged additions and deletions. A file marked with `git add -N` counts as a visible local change and keeps the checkout active. Use `lsof` with `-Q` and `-Fp` support and visibility of the relevant processes. Open files include working directories. Missing tools, unconfirmed identities and incomplete checks return nonzero. Treat the whole inspection as incomplete on failure.
 
 Run `python3 -B tools/test_worktree.py --real-lsof` to check the installed tool on disposable checkouts. It must detect the inspector’s own working directory and distinguish an idle checkout from one with an open file. The default public tests simulate process activity.
 
@@ -88,6 +88,9 @@ Set the following with `git config --local navvie.<key> <absolute-path>` in the 
 | `archive` | Reviewed 564g ZIP for host checks |
 | `evidence` | Private directory outside disposable checkouts. Defaults to the common Git directory's verification folder |
 | `ide` | Workspace above, including the Win64 Lazarus 4.2 units under `tools/lazarus-lazarus_4_2` |
+| `native` | Absolute path to the Free Pascal compiler that `lazbuild.local` uses for native Sketchboard builds. Defaults to `/usr/bin/fpc`. |
 | `cross` | Local x86-64 Windows Free Pascal cross-compiler |
+
+If your builder uses a different native compiler, set `git config --local navvie.native "$compiler"` to that executable. This setting selects the version probe only. The reported version must match the compiler used by the builder.
 
 Run `tools/check-all` from the clean, selected, committed worktree. It requires matching installed copies of the guard and selector, validates publication, runs the editor, both host fixtures and export checks, exercises the two local builders and builds standalone Win64 Sketchboard. Check the printed evidence directory for status, tool versions, Git identity, input hashes, results and build receipts. A nonzero exit means a prerequisite or check failed. Builds remain in ignored local folders. Retain the external evidence when retiring a worktree.

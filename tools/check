@@ -96,6 +96,11 @@ fi
 if [[ $mode == all ]]; then
     ide=$(setting ide)
     cross=$(setting cross)
+    native=$(git config --local --default /usr/bin/fpc --get navvie.native)
+    if [[ $native != /* || ! -f "$native" || ! -x "$native" ]]; then
+        echo "Invalid IDE compiler: $native" >&2
+        exit 2
+    fi
     hook=$(git rev-parse --path-format=absolute --git-path hooks/pre-push)
     test -x "$hook" && test -x "$cross" || exit 2
     cmp "$hook" "$tools/check-publication"
@@ -109,7 +114,7 @@ if [[ $mode == all ]]; then
         printf 'IDE Lazarus '
         "$ide/tools/lazbuild.local" --version
         printf 'IDE Free Pascal '
-        /usr/bin/fpc -iV
+        "$native" -iV
         printf 'Win64 Lazarus '
         tr -d "'" <"$win/ide/packages/ideconfig/version.inc"
         printf 'Win64 Free Pascal '

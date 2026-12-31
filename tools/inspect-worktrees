@@ -17,7 +17,8 @@ os.environ.update(GIT_OPTIONAL_LOCKS='0', GIT_NO_REPLACE_OBJECTS='1', GIT_ALLOW_
 
 
 def git(path, *args):
-    result = subprocess.run(['git', '-C', path, *args], capture_output=True, check=True)
+    result = subprocess.run(['git', '-C', path, '-c', 'core.fsmonitor=false', *args],
+                            capture_output=True, check=True)
     require(not result.stderr, 'Git reported a warning')
     return result.stdout
 
@@ -50,7 +51,7 @@ def nul_records(data):
 def inventory(path):
     args = ('status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all', '--ignored')
     normal = git(path, *args)
-    full = git(path, '-c', 'core.fsmonitor=false', '-c', 'core.trustctime=true', *args)
+    full = git(path, '-c', 'core.trustctime=true', *args)
     require(normal == full, 'status scans disagree')
     records = nul_records(full)
     untracked = ignored = size = 0
@@ -174,7 +175,7 @@ def inspect(path, branch, head, flags, common, target, expected, selected):
         if row['selected']:
             blockers.append('PyCharm selection')
         require(not row['flagged'], 'unsafe index flags')
-        unstaged = {item[3:] for item in records if item[1:2] in (b'M', b'T', b'D')}
+        unstaged = {item[3:] for item in records if item[1:2] in (b'M', b'T', b'D', b'A')}
         require(mismatches <= unstaged, 'hidden edits')
         require(expected == (branch, head), 'unexpected identity')
         if not primary:
