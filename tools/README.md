@@ -26,6 +26,20 @@ Use a separate [patched 564g host](../src/host/README.md) in `$ide/Templot5` and
 3. Select the task. In the saved **Sketchboard** and **Templot 5** configurations, use **Run**, then **Debug** with breakpoints at `sketchboard.lpr` line 10 and `OpenTemplot2024.lpr` line 184 respectively. Set breakpoints through the target folders. Step over with F8 and resume with F9. The reference host uses the local Wine and GDB bridge. Confirm the selection after restarting PyCharm.
 4. On the Trackpad choose **Sketchboard**, place scenery and choose **Back to Trackpad**. Verify the artwork returns beside the same rails. Reopen and check the objects are editable. Keep these interactive checks separate from automated results.
 
+## Inspect worktrees
+
+Use a trusted checkout on Linux with the repository-local `navvie.ide` setting pointing to the absolute path of the [configured PyCharm workspace](#configure-an-existing-development-workspace). Fetch and verify the approved origin separately. Use the full freshly verified main commit and each task's independently recorded absolute path, branch and full commit. Repeat `--expect` for each linked checkout.
+
+```sh
+tools/inspect-worktrees --main "$main_commit" --expect "$task" "$branch" "$task_commit"
+```
+
+Keep the JSON report private. It identifies the primary repository, compares each exact tip to local `origin/main` and reports filesystem ownership, both status scans, index discrepancies, ignored bytes, locks, activity and recorded PyCharm selection. Both status scans disable Git’s filesystem monitor. The second also checks change times. The inspector compares index listings with and without flags and checks the paths against `HEAD` adjusted for staged additions and deletions. A file marked with `git add -N` counts as a visible local change and keeps the checkout active. Use `lsof` with `-Q` and `-Fp` support and visibility of the relevant processes. Open files include working directories. Missing tools, unconfirmed identities and incomplete checks return nonzero. Treat the whole inspection as incomplete on failure.
+
+Run `python3 -B tools/test_worktree.py --real-lsof` to check the installed tool on disposable checkouts. It must detect the inspector’s own working directory and distinguish an idle checkout from one with an open file. The default public tests simulate process activity.
+
+Read `classification` together with `ancestor` and `blockers`. The primary checkout is protected. A linked checkout can be integrated, active or uncertain. Ignored files require preservation even on a merged branch. A zero exit means inspection completed, including any reported blockers. The command never fetches, selects, moves files or grants permission to remove anything. Confirm task ownership, activity and successful installed selector status separately before acting.
+
 ## Guard the public repository
 
 This is a maintainer control. Use the independent private register and a reviewed path inventory. Never generate the allowlist from the candidate being pushed. In the common Git directory, create a private `hooks/publication.json` with these fields.
@@ -74,6 +88,9 @@ Set the following with `git config --local navvie.<key> <absolute-path>` in the 
 | `archive` | Reviewed 564g ZIP for host checks |
 | `evidence` | Private directory outside disposable checkouts. Defaults to the common Git directory's verification folder |
 | `ide` | Workspace above, including the Win64 Lazarus 4.2 units under `tools/lazarus-lazarus_4_2` |
+| `native` | Absolute path to the Free Pascal compiler that `lazbuild.local` uses for native Sketchboard builds. Defaults to `/usr/bin/fpc`. |
 | `cross` | Local x86-64 Windows Free Pascal cross-compiler |
+
+If your builder uses a different native compiler, set `git config --local navvie.native "$compiler"` to that executable. This setting selects the version probe only. The reported version must match the compiler used by the builder.
 
 Run `tools/check-all` from the clean, selected, committed worktree. It requires matching installed copies of the guard and selector, validates publication, runs the editor, both host fixtures and export checks, exercises the two local builders and builds standalone Win64 Sketchboard. Check the printed evidence directory for status, tool versions, Git identity, input hashes, results and build receipts. A nonzero exit means a prerequisite or check failed. Builds remain in ignored local folders. Retain the external evidence when retiring a worktree.

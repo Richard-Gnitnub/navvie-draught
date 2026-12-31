@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Read-only inventory of registered checkouts. Never grants retirement authority."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+
+for key in list(os.environ):
+    if key.startswith('GIT_'):
+        del os.environ[key]
+os.environ.update(GIT_OPTIONAL_LOCKS='0', GIT_NO_REPLACE_OBJECTS='1', GIT_ALLOW_PROTOCOL='')
+
+
+def git(path, *args):
+    result = subprocess.run(['git', '-C', path, '-c', 'core.fsmonitor=false', *args],
+                            capture_output=True, check=True)
+    require(not result.stderr, 'Git reported a warning')
+    return result.stdout
+
+
+def value(path, *args):
+    return os.fsdecode(git(path, *args).removesuffix(b'\n'))
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def registrations():
+    data = git('.', 'worktree', 'list', '--porcelain', '-z')
+    require(data.endswith(b'\0\0'), 'incomplete registrations')
+    for record in os.fsdecode(data[:-2]).split('\0\0'):
+        fields = record.split('\0')
+        require(len(fields) >= 3 and fields[0].startswith('worktree ') and fields[1].startswith('HEAD '), 'invalid worktree')
+        path = Path(fields[0][9:])
+        branch = fields[2].removeprefix('branch refs/heads/') if fields[2].startswith('branch refs/heads/') else None
+        yield path, branch, fields[1][5:], fields[3:]
+
+
+def nul_records(data):
+    require(not data or data.endswith(b'\0'), 'incomplete Git output')
+    return data.split(b'\0')[:-1]
+
+
+def inventory(path):
+    args = ('status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all', '--ignored')
+    normal = git(path, *args)
+    full = git(path, '-c', 'core.trustctime=true', *args)
+    require(normal == full, 'status scans disagree')
+    records = nul_records(full)
+    untracked = ignored = size = 0
+    for item in records:
+        require(len(item) > 3 and item[2] == 32, 'malformed status')
+        if item.startswith(b'?? '):
+            untracked += 1
+        elif item.startswith(b'!! '):
+            ignored += 1
+            entry = path / os.fsdecode(item[3:])
+            require(entry.resolve(strict=True) == entry and stat.S_ISREG(entry.stat().st_mode),
+                    'unknown ignored entry')
+            size += entry.stat().st_size
+    counts = dict(tracked=len(records) - untracked - ignored, untracked=untracked,
+                  ignored=ignored, ignored_bytes=size)
+    return counts, records
+
+
+def check_index(path, records):
+    entries = nul_records(git(path, 'ls-files', '-v', '-z', '--stage'))
+    require(entries, 'empty index')
+    index = nul_records(git(path, 'ls-files', '--stage', '-z'))
+    require([entry[2:] for entry in entries] == index, 'incomplete Git output')
+    # All ls-* scans can stop at the same complete record.
+    expected = set(nul_records(git(path, 'ls-tree', '-r', '--name-only', '-z', 'HEAD')))
+    empty = value(path, 'hash-object', '-t', 'tree', '--no-filters', os.devnull)
+    paths = git(path, 'diff-tree', '-r', '--no-renames', '--name-only', '-z', empty, 'HEAD')
+    require(expected == set(nul_records(paths)), 'incomplete Git output')
+    for item in records:
+        if item[:1] == b'A' or item[:2] == b' A':
+            expected.add(item[3:])
+        elif item[:1] == b'D':
+            require(item[3:] in expected, 'incomplete Git output')
+            expected.remove(item[3:])
+    require(expected == {entry.partition(b'\t')[2] for entry in entries}, 'incomplete Git output')
+    flagged = 0
+    mismatched = set()
+    for entry in entries:
+        meta, _, name = entry.partition(b'\t')
+        parts = meta.split()
+        require(name and len(parts) == 4, 'malformed index entry')
+        tag, mode, blob, stage = parts
+        flagged += tag != b'H'
+        source = path / os.fsdecode(name)
+        require(source.resolve() == source, 'symlink in indexed path')
+        require(stage == b'0' and mode in (b'100644', b'100755'), 'unexpected index entry')
+        if (not source.is_file() or
+                bool(source.stat().st_mode & stat.S_IXUSR) != (mode == b'100755') or
+                git(path, 'hash-object', '--no-filters', '--', name).strip() != blob):
+            mismatched.add(name)
+    return flagged, mismatched
+
+
+def selected_tree(common, records):
+    # The installed selector's status can create a lock. Read its recorded identity only.
+    try:
+        ide = Path(value('.', 'config', '--local', '--get', 'navvie.ide'))
+        active = ide / 'active'
+        root = active.readlink()
+        require(root.is_absolute() and root == active.resolve(strict=True), 'stale link')
+        config = json.loads((ide / 'tools/navvie.json').read_text())
+        state = json.loads((ide / 'tools/selected.json').read_text())
+        require(Path(config['repository']) == common.parent and
+                config['remote'] == value('.', 'remote', 'get-url', 'origin'), 'foreign selector')
+        branch = dict((path, name) for path, name, head, flags in records)[root]
+        require(state == [str(root), branch, value(root, 'rev-parse', '--absolute-git-dir'),
+                          root.stat().st_ino], 'stale selection')
+        return root
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.CalledProcessError):
+        return None
+
+
+def inspect(path, branch, head, flags, common, target, expected, selected):
+    primary = path == common.parent
+    blockers = ['primary checkout'] if primary else []
+    row = dict(path=str(path), owner=None, branch=branch, head=head,
+               selected=path == selected if selected else None, locked=None, activity=None,
+               flagged=None, mismatched=None, tracked=None, untracked=None, ignored=None, ignored_bytes=None,
+               ancestor=None, classification='primary' if primary else 'uncertain', blockers=blockers)
+    try:
+        row['owner'] = path.owner()
+        require(path.resolve(strict=True) == path and path.stat().st_uid == common.stat().st_uid == os.getuid(),
+                'unexpected owner or path')
+        require(value(path, 'rev-parse', '--show-toplevel') == str(path) and
+                value(path, 'rev-parse', '--path-format=absolute', '--git-common-dir') == str(common) and
+                value(path, 'branch', '--show-current') == (branch or '') and
+                value(path, 'rev-parse', 'HEAD') == head, 'registration mismatch')
+        gitdir = Path(value(path, 'rev-parse', '--absolute-git-dir'))
+        require(gitdir.resolve(strict=True) == gitdir, 'redirected git directory')
+        busy = ('MERGE_HEAD', 'rebase-apply', 'rebase-merge', 'CHERRY_PICK_HEAD', 'REVERT_HEAD',
+                'sequencer', 'BISECT_START', 'BISECT_HEAD')
+        row['locked'] = (any(f.startswith('locked') for f in flags) or
+                         any(gitdir.glob('*.lock')) or any((gitdir / name).exists() for name in busy))
+        if row['locked']:
+            blockers.append('locked')
+        ancestry = subprocess.run(['git', 'merge-base', '--is-ancestor', head, target],
+                                  capture_output=True)
+        require(ancestry.returncode in (0, 1) and not ancestry.stderr, 'unknown ancestry')
+        row['ancestor'] = ancestry.returncode == 0
+        counts, records = inventory(path)
+        row.update(counts)
+        if not row['ancestor']:
+            blockers.append('unmerged commits')
+        if row['tracked'] or row['untracked']:
+            blockers.append('local changes')
+        if row['ignored']:
+            blockers.append('preserve ignored files')
+        row['flagged'], mismatches = check_index(path, records)
+        row['mismatched'] = len(mismatches)
+        if row['mismatched']:
+            blockers.append('indexed contents or mode changed')
+        # With -Q an unmatched file is normal, even when other files are open.
+        files = subprocess.run(['lsof', '-nP', '+D', path, '+D', gitdir, '-Q', '-Fp'], capture_output=True)
+        require(files.returncode == 0 and not files.stderr and
+                re.fullmatch(rb'(?:p[0-9]+\n)*', files.stdout), 'unknown activity')
+        if Path.cwd().is_relative_to(path):
+            require(f'p{os.getpid()}\n'.encode() in files.stdout, 'unknown activity')
+        row['activity'] = bool(files.stdout)
+        if row['activity']:
+            blockers.append('open files')
+        require(selected, 'unknown PyCharm selection')
+        if row['selected']:
+            blockers.append('PyCharm selection')
+        require(not row['flagged'], 'unsafe index flags')
+        unstaged = {item[3:] for item in records if item[1:2] in (b'M', b'T', b'D', b'A')}
+        require(mismatches <= unstaged, 'hidden edits')
+        require(expected == (branch, head), 'unexpected identity')
+        if not primary:
+            row['classification'] = 'active' if blockers else 'integrated'
+    except ValueError as err:
+        blockers.append(str(err))
+        row['incomplete'] = True
+    except (OSError, KeyError, RuntimeError, subprocess.CalledProcessError):
+        blockers.append('inspection incomplete')
+        row['incomplete'] = True
+    return row
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--main', required=True, help='freshly verified origin/main commit')
+    parser.add_argument('--expect', nargs=3, action='append', default=[], metavar=('PATH', 'BRANCH', 'HEAD'))
+    args = parser.parse_args()
+    target = value('.', 'rev-parse', '--verify', 'refs/remotes/origin/main^{commit}')
+    require(args.main == target, 'unexpected origin/main')
+    common = Path(value('.', 'rev-parse', '--path-format=absolute', '--git-common-dir'))
+    records = list(registrations())
+    require(common == records[0][0] / '.git', 'unexpected primary')
+    expected = {common.parent: ('main', target)}
+    for root, branch, head in args.expect:
+        require(Path(root) not in expected, 'duplicate expectation')
+        expected[Path(root)] = branch, head
+    selected = selected_tree(common, records)
+    rows = [inspect(path, branch, head, flags, common, target, expected.pop(path, None), selected)
+            for path, branch, head, flags in records]
+    if records != list(registrations()):
+        for row in rows:
+            row['blockers'].append('registration changed')
+            row['incomplete'] = True
+            if row['classification'] != 'primary':
+                row['classification'] = 'uncertain'
+    require(target == value('.', 'rev-parse', '--verify', 'refs/remotes/origin/main^{commit}') and
+            selected == selected_tree(common, records), 'reference or selection changed')
+    report = dict(repository=str(common.parent), origin_main=target, worktrees=rows)
+    if expected:
+        report['missing'] = list(map(str, expected))
+    print(json.dumps(report))
+    if expected or any(row.get('incomplete') for row in rows):
+        sys.exit(1)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        sys.exit('Worktree inspection incomplete. Keep all checkouts.')

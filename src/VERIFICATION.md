@@ -26,6 +26,31 @@ To exercise rejection cases, run `python3 -B tools/test_public.py` with the same
 
 It also checks that a missing archive blocks both private commands. Synthetic changes exercise missing skills, incorrect routes, malformed metadata, broken links and fictional private markers. Never use private material in these tests.
 
+### Recover a verification run
+
+Keep the original `Record SHA-256` from the command output in a separate trusted private record with the revision and exit code. The private run directory holds `record.json`, reports and any application receipts. The record ties the source root, branch, commit, tree, local edits, reference hashes, tool versions and outcome to the retained files, their sizes and SHA-256 hashes. The `scratch` file identifies the working directory as soon as it is created. Even a failed extraction can leave useful files there.
+
+The checker compares tracked files with the Git index before testing and again before recording success. It records visible edits and which edited files are executable. Hidden index flags, unreported byte or executable changes and unsupported entries block capture. Incomplete Git output, warnings and unsupported paths also block capture. Inspect the affected checkout before retrying.
+
+Capture and recovery require one version per tool, matching the run log. Host and full runs also need the approved 564g ZIP digest and a successful check of the same path in both the log and host report. Recovery does not reopen the ZIP. Full runs additionally record the IDE builder and native compiler versions, the Win64 Lazarus units version and the cross-compiler version. Each compiler banner must match the version recorded for its build target. If an older run lacks this evidence, keep it unchanged and repeat the check on the intended revision.
+
+Capture and recovery both require [the expected PDF reports](#export-checks). Each orientation needs a single page count, size and rotation, with one unrotated page. All 20 images and 20 soft masks must have distinct listing numbers and appear on page 1. The centre, right and bottom paper samples must match the expected colour.
+
+Before an authorised move preserve the entire run directory and its scratch directory. For a full build also preserve both executables under their original paths relative to the IDE root. Keep the original receipts unchanged. Record each old and new location privately. Never commit or upload these records.
+
+From a trusted checkout verify the original run or a preserved copy. Supply absolute paths. Use the original digest recorded at capture, never a new value calculated from the copy under review.
+
+```sh
+python3 -B tools/evidence.py verify "$run" "$digest"
+python3 -B tools/evidence.py verify "$saved_run" "$digest" --map "$scratch" "$saved_scratch"
+```
+
+For relocated application outputs add `--map "$ide" "$saved_ide"` to the second command. Omit a mapping only when the corresponding original location still holds the recorded files. Require exit zero and the recorded passing mode and commit. A failure, missing record or missing trusted digest leaves historical verification unproven. Retain the files and investigate. Never rewrite a receipt to fix a path.
+
+Verification reads the preserved files without invoking a build or selecting a worktree. It establishes the integrity of that historical result. Check current source, toolchain, approval and review state separately before relying on it. Version 1 records predate the checks for hidden edits. They and earlier runs without a record require independent source evidence. Preserve those records unchanged. Repeat verification on the intended revision to obtain a version 2 record.
+
+To test recovery, run the [local workflow replay](#github-actions). It moves a real public run and its build directory out of a disposable checkout, then verifies them after the original paths disappear. A separate fixture uses fictional binaries to test application receipts, partial builds and damaged archives. No private application files are needed.
+
 ### Check project guidance
 
 Run `python3 -B tools/test_guidance.py` for the guidance check alone. It checks key phrases in each of the ten root instructions and five procedures, skill routes and fallbacks, names, distinct task descriptions, titles, links and the publication guard's public marker patterns. Review the meaning of any edits separately. Keep each skill's metadata to two plain, single-line fields, `name` then `description`. Use inline relative links to tracked files and simple heading anchors.

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -euo pipefail
 umask 077
-export LC_ALL=C.UTF-8 GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1
+export LC_ALL=C.UTF-8 GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 GIT_NO_REPLACE_OBJECTS=1
 unset WAYLAND_DISPLAY SESSION_MANAGER DBUS_SESSION_BUS_ADDRESS PYTHONOPTIMIZE
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 cd "$root"
@@ -34,8 +34,18 @@ echo "Evidence: $run"
 phase=prerequisites
 result=BLOCKED
 finish() {
+    local code=$?
+    cd "$root"
+    unset GIT_CEILING_DIRECTORIES
+    if [[ $result == PASS || -f "$run/identity.json" ]]; then
+        if ! python3 -B "$tools/evidence.py" finish "$run" "$result $phase" "$code" >&3; then
+            result=FAIL
+            code=1
+        fi
+    fi
     echo "$result $phase" | tee -a "$run/status" >&3
     if [[ $result != PASS ]]; then tail -15 "$run/log" >&3; fi
+    exit "$code"
 }
 trap finish EXIT
 exec 3>&1 >"$run/log" 2>&1
@@ -52,6 +62,8 @@ if [[ $mode != all ]]; then
     echo 'NOT RUN private publication preflight and local application builds' >>"$run/status"
 fi
 echo 'NOT RUN real Templot 5 and interactive IDE checks' >>"$run/status"
+command -v python3 || { echo 'Missing prerequisite python3' >&2; exit 2; }
+python3 -B "$tools/evidence.py" start "$run" "$mode"
 display=$(setting display)
 export PATH="${display:+$display:}$PATH"
 L=${L:-/usr/lib/lazarus/3.0}
@@ -59,15 +71,18 @@ for program in git sha256sum tar python3 fpc lazbuild xvfb-run xauth Xvfb pdfinf
     command -v "$program" || { echo "Missing prerequisite $program" >&2; exit 2; }
 done
 test -d "$L/components/aggpas/src"
-git --version
-python3 --version
-printf 'Lazarus '
-lazbuild --version
-printf 'Free Pascal '
-fpc -iV
-pdfinfo -v
-pdfimages -v
-pdftoppm -v
+{
+    git --version
+    python3 --version
+    printf 'Lazarus '
+    lazbuild --version
+    printf 'Free Pascal '
+    fpc -iV
+    pdfinfo -v
+    pdfimages -v
+    pdftoppm -v
+} >"$run/toolchain" 2>&1
+cat "$run/toolchain"
 if [[ $mode != public ]]; then
     archive=${1:-$(setting archive)}
     if [[ ! -f "$archive" ]]; then
@@ -81,6 +96,11 @@ fi
 if [[ $mode == all ]]; then
     ide=$(setting ide)
     cross=$(setting cross)
+    native=$(git config --local --default /usr/bin/fpc --get navvie.native)
+    if [[ $native != /* || ! -f "$native" || ! -x "$native" ]]; then
+        echo "Invalid IDE compiler: $native" >&2
+        exit 2
+    fi
     hook=$(git rev-parse --path-format=absolute --git-path hooks/pre-push)
     test -x "$hook" && test -x "$cross" || exit 2
     cmp "$hook" "$tools/check-publication"
@@ -89,6 +109,17 @@ if [[ $mode == all ]]; then
     test "$(realpath -e "$ide/active")" = "$root"
     test -z "$(git status --porcelain)"
     "$hook" --check "$head"
+    win="$ide/tools/lazarus-lazarus_4_2"
+    {
+        printf 'IDE Lazarus '
+        "$ide/tools/lazbuild.local" --version
+        printf 'IDE Free Pascal '
+        "$native" -iV
+        printf 'Win64 Lazarus '
+        tr -d "'" <"$win/ide/packages/ideconfig/version.inc"
+        printf 'Win64 Free Pascal '
+        "$cross" -Twin64 -Px86_64 -iV
+    } 2>&1 | tee -a "$run/toolchain"
 fi
 
 result=FAIL
@@ -124,6 +155,7 @@ check_safeguard publication 'PASS local push, tags, deletion, policy, restricted
 step staging
 mkdir -p build
 scratch=$(mktemp -d "$root/build/verify-XXXXXXXX")
+printf '%s\n' "$scratch" >"$run/scratch"
 (cd src && tar cf - -T "$run/inputs") | tar xf - -C "$scratch"
 cp src/review/SHA256SUMS "$run/"
 cd "$scratch"
@@ -174,6 +206,7 @@ check_paper_pixel() {
 check_paper_pixel colour 72 70 70
 check_paper_pixel colour-right 1440 2839 1420
 check_paper_pixel colour-bottom 1440 1420 2839
+python3 -B "$tools/evidence.py" pdf "$run"
 pdftoppm -singlefile -scale-to 1130 -png paint/willowbrook.pdf paint/plan
 sha256sum paint/willowbrook.png portrait.png paint/plan.png >"$run/exports"
 diff -u "$tools/exports.txt" "$run/exports"
@@ -182,14 +215,15 @@ unset GIT_CEILING_DIRECTORIES
 
 if [[ $mode == all ]]; then
     step applications
+    printf '%s\n' "$ide" >"$run/ide"
     for project in Sketchboard/sketchboard.lpi Templot5/OpenTemplot2026_564.lpi; do
         test "$(realpath -e "$ide/active")" = "$root"
+        echo "Building $project"
         "$ide/tools/worktree" build "$ide/$project"
         test "$(realpath -e "$ide/active")" = "$root"
         cp "$ide/tools/${project##*/}.json" "$run/"
     done
     step Win64
-    win="$ide/tools/lazarus-lazarus_4_2"
     arch=x86_64-win64
     mkdir "$scratch/build/win64"
     (cd "$scratch" && "$cross" -MObjFPC -Twin64 -Px86_64 -Scghi -Cirot -dLCL -dLCLwin32 \

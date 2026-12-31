@@ -3,6 +3,7 @@
 import argparse
 from contextlib import contextmanager
 from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import re
@@ -55,6 +56,8 @@ def test_workflow(repo, scratch):
     complete_results = hashes + ['PASS AGENTS.md and five Navvie skills',
                                  'PASS public checks including 7 editor suites and 5 simulated callbacks']
     verify('complete public results', True, complete_results)
+    original_log = (Path(scratch) / 'public-checks.log').read_text()
+    pin, = re.findall(r'^Record SHA-256: ([0-9a-f]{64})$', original_log, re.M)
 
     # Replay the real receipt with a faulty checker that reports success.
     (repo / 'tools/check').write_text('#!/bin/sh\necho "raw diagnostic"\nexit 0\n')
@@ -70,6 +73,15 @@ def test_workflow(repo, scratch):
     for name in ('guidance', 'landscape', 'portrait', 'images'):
         reject_evidence(name, f'missing {name}', None)
         reject_evidence(name, f'empty {name}', b'')
+    reject_bad_pdfs(receipt, reject_evidence)
+
+    status = (receipt / 'status').read_bytes()
+    reject_evidence('status', 'skipped callbacks', status.replace(b'Running callbacks\n', b''))
+    reject_evidence('results', 'empty results', b'')
+    test_portable(repo, receipt, Path(scratch), pin)
+
+
+def reject_bad_pdfs(receipt, reject_evidence):
     for name, other in (('landscape', 'portrait'), ('portrait', 'landscape')):
         reject_evidence(name, f'wrong {name} orientation', (receipt / other).read_bytes())
         pages = (receipt / name).read_bytes()
@@ -77,6 +89,8 @@ def test_workflow(repo, scratch):
         rotated = re.sub(rb'(?m)^Page rot: +0$', b'Page rot: 90', pages)
         reject_evidence(name, f'rotated {name}', rotated)
         reject_evidence(name, f'conflicting {name} rotation', pages + b'\nPage rot: 90\n')
+        reject_evidence(name, f'duplicate {name} page count', pages + b'Pages: 1\n')
+        reject_evidence(name, f'conflicting {name} size', pages + b'Page size: 1 x 1 pts\n')
 
     listing = (receipt / 'images').read_bytes()
     for kind in ('image', 'smask'):
@@ -87,9 +101,308 @@ def test_workflow(repo, scratch):
         wrong_page = re.sub(rb'^ *1 ', b'2 ', row)
         reject_evidence('images', f'{kind} on page 2', listing.replace(row, wrong_page, 1))
 
-    status = (receipt / 'status').read_bytes()
-    reject_evidence('status', 'skipped callbacks', status.replace(b'Running callbacks\n', b''))
-    reject_evidence('results', 'empty results', b'')
+
+def test_portable(repo, run, tmp, pin):
+    """Check the real run before retiring the disposable public clone."""
+    record = json.loads((run / 'record.json').read_text())
+    scratch = Path(record['scratch'])
+    assert scratch.parent == repo / 'build'
+    assert record['exit'] == 0 and record['result'] == 'PASS public'
+    assert record['source']['root'] == str(repo)
+    assert record['source']['branch'] == subprocess.check_output(
+        ['git', 'branch', '--show-current'], cwd=repo, text=True).strip()
+    for key, base, name in (('outputs', scratch, 'build/paint/willowbrook.pdf'),
+                            ('reports', run, 'results'), ('reports', run, 'status')):
+        data = (base / name).read_bytes()
+        assert record[key][name] == {'bytes': len(data), 'sha256': sha256(data).hexdigest()}
+    print('PASS complete run records reports and retained outputs')
+
+    assert sha256((run / 'record.json').read_bytes()).hexdigest() == pin
+    saved = tmp / 'saved results'
+    outputs = tmp / 'preserved build'
+    relocated = tmp / 'retired'
+    command = ['python3', '-B', relocated / 'tools/evidence.py', 'verify', saved, pin]
+    mapping = ['--map', scratch, outputs]
+
+    def verify(success, *options):
+        check = subprocess.run([*command, *options], cwd=tmp, env=env,
+                               capture_output=True, text=True)
+        if success:
+            assert check.returncode == 0 and 'PASS public' in check.stdout, check
+            assert record['source']['commit'] in check.stdout
+        else:
+            assert check.returncode and 'PASS' not in check.stdout, check
+
+    run.rename(saved)
+    scratch.rename(outputs)
+    repo.rename(relocated)
+    try:
+        assert not repo.exists() and not scratch.exists()
+        verify(False)
+        verify(True, *mapping)
+        assert sha256((saved / 'record.json').read_bytes()).hexdigest() == pin
+        print('PASS explicit mapping recovers the run without its original checkout')
+        for path in (saved / 'results', outputs / 'build/paint/willowbrook.pdf'):
+            for changed in (None, b'changed'):
+                with damaged_file(path, changed):
+                    verify(False, *mapping)
+        with damaged_file(saved / 'record.json', b'{}'):
+            verify(False, *mapping)
+        verify(False, '--map', tmp, outputs)
+        print('PASS rejected damaged reports, changed outputs, wrong mapping and untrusted record')
+
+        # A matching digest is insufficient when the record contradicts its own reports.
+        def reject_record(**overrides):
+            broken = json.dumps({**record, **overrides}).encode()
+            command[-1] = sha256(broken).hexdigest()
+            try:
+                with damaged_file(saved / 'record.json', broken):
+                    verify(False, *mapping)
+            finally:
+                command[-1] = pin
+
+        reject_record(source={**record['source'], 'commit': '0' * 40})
+        print('PASS rejected contradictory source identity')
+        reject_record(result='PASS host', mode='host')
+        reject_record(exit=1)
+        reject_record(references={})
+        reject_record(toolchain='')
+        print('PASS rejected incomplete or inconsistent run details')
+        reject_record(source={**record['source'], 'branch': 'wrong-branch'})
+        reject_record(source={**record['source'], 'edits': ['?? fictional']})
+        reject_record(run=str(tmp / 'other'))
+        print('PASS rejected mismatched original run and local edits')
+        with tempfile.TemporaryDirectory(dir=tmp) as fixture:
+            test_preserved_builds(saved, outputs, Path(fixture), command[2])
+    finally:
+        relocated.rename(repo)
+        outputs.rename(scratch)
+        saved.rename(run)
+
+
+def test_preserved_builds(run, outputs, tmp, tool):
+    """Exercise a separate full-build archive with fictional binaries."""
+    record = json.loads((run / 'record.json').read_text())
+    saved = tmp / 'private-run'
+    shutil.copytree(run, saved)
+    old = tmp / 'original-ide'
+    new = tmp / 'saved-ide'
+    (saved / 'ide').write_text(str(old) + '\n')
+    public = (saved / 'results').read_bytes()
+    expected = (saved / 'results.txt').read_bytes()
+    archive = b'/fixtures/564g archive.zip'
+    archive_hash = b'751a1a07c408375765e84aa99dcbd7967df76559feb07ebad000fc6ca0c1d585'
+    archive_line = archive_hash + b'  ' + archive + b'\n'
+    archive_ok = archive + b': OK\n'
+    common = record['toolchain']
+    private = ('IDE Lazarus 3.0\nIDE Free Pascal 9.8.7\n'
+               'Win64 Lazarus 4.2\nWin64 Free Pascal 3.4.0\n')
+    record['toolchain'] = common + private
+    (saved / 'toolchain').write_text(record['toolchain'])
+    build_log = (saved / 'log').read_bytes().replace(common.encode(), record['toolchain'].encode(), 1)
+    ide_banner = b'Free Pascal Compiler version 9.8.7\nTarget OS: Linux for x86-64\n'
+    win_banner = b'Free Pascal Compiler version 3.4.0\n(1002) Target OS: Win64 for x64\n'
+    build_log += (b'Building Sketchboard/sketchboard.lpi\n' + ide_banner +
+                  b'Building Templot5/OpenTemplot2026_564.lpi\n' + win_banner)
+    (saved / 'log').write_bytes(build_log + archive_line + archive_ok)
+    (saved / 'host').write_bytes(archive_ok + expected[len(public):])
+    (saved / 'results').write_bytes(expected)
+    status = (saved / 'status').read_text().splitlines()[2:-2]
+    status.extend(['Running 564g', 'Running exports', 'Running applications', 'Running Win64', 'PASS all'])
+    (saved / 'status').write_text('\n'.join(status) + '\n')
+    identity = json.loads((saved / 'identity.json').read_text())
+    identity.update(mode='all', run=str(saved))
+    (saved / 'identity.json').write_text(json.dumps(identity))
+    record.update(identity, result='PASS all', applications={}, ide=str(old))
+
+    def details(data):
+        return dict(bytes=len(data), sha256=sha256(data).hexdigest())
+
+    source = record['source']
+    selection = [source[key] for key in ('root', 'branch', 'git_dir', 'inode')]
+    names = ('sbmodel.pas', 'sbassets.pas', 'sbpaint.pas', 'sbcanvas.pas', 'sbwindow.pas',
+             'sketchboard.lpr', 'host/open_sketchboard.inc')
+    inputs = {name: sha256((outputs / name).read_bytes()).hexdigest() for name in names}
+    receipts = {}
+    host = 'Templot5/TEMPLOT5_OUTPUT/templot_5.exe'
+    for project, rel in [('sketchboard.lpi', 'Sketchboard/build/sketchboard'),
+                         ('OpenTemplot2026_564.lpi', host)]:
+        exe = new / rel
+        exe.parent.mkdir(parents=True)
+        exe.write_bytes(project.encode())
+        entry = details(exe.read_bytes())
+        record['applications'][rel] = entry
+        receipt = saved / (project + '.json')
+        data = dict(project=project, commit=source['commit'], selection=selection,
+                    inputs=inputs, executable=entry['sha256'])
+        receipts[receipt] = json.dumps(data).encode()
+        receipt.write_bytes(receipts[receipt])
+
+    builds = tmp / 'saved-builds'
+    shutil.copytree(outputs, builds)
+    target = 'build/win64/sketchboard.exe'
+    (builds / target).parent.mkdir()
+    (builds / target).write_bytes(b'synthetic Win64 executable')
+    win = details((builds / target).read_bytes())
+    record['outputs'][target] = win
+    win64 = (f"{win['sha256']}  {Path(record['scratch']) / target}\n"
+             f"{record['applications'][host]['sha256']}  {old / host}\n")
+    (saved / 'win64').write_text(win64)
+
+    def seal():
+        record['reports'] = {}
+        for path in saved.iterdir():
+            if path.name != 'record.json':
+                record['reports'][path.name] = details(path.read_bytes())
+        raw = json.dumps(record).encode()
+        (saved / 'record.json').write_bytes(raw)
+        return sha256(raw).hexdigest()
+
+    mapping = ['--map', record['scratch'], builds]
+
+    def accepts(digest):
+        cmd = ['python3', '-B', tool, 'verify', saved, digest, *mapping]
+        return subprocess.run(cmd, env=env, capture_output=True).returncode == 0
+
+    pin = seal()
+    assert not accepts(pin), 'Missing IDE archive accepted'
+    mapping.extend(['--map', old, new])
+    assert accepts(pin), 'Preserved IDE outputs did not resolve'
+    with damaged_file(exe, b'changed'):
+        assert not accepts(pin)
+    with damaged_file(receipt, b'changed'):
+        assert not accepts(pin)
+    assert all(path.read_bytes() == data for path, data in receipts.items())
+    print('PASS preserved binary mapping and unchanged receipts')
+    with damaged_file(saved / 'log', build_log + archive_ok):
+        assert not accepts(seal()), 'Missing 564g archive identity accepted'
+    assert accepts(seal()), 'Restored 564g evidence rejected'
+    for invalid in (archive_line.replace(archive_hash, b'0' * 64) + archive_ok,
+                    archive_line * 2 + archive_ok, archive_line, archive_line + b'/other.zip: OK\n'):
+        with damaged_file(saved / 'log', build_log + invalid):
+            assert not accepts(seal()), 'Conflicting 564g archive evidence accepted'
+    with damaged_file(saved / 'host', b'/other.zip: OK\n' + expected[len(public):]):
+        assert not accepts(seal()), 'Different 564g archive checked'
+    for report in ('host', 'log'):
+        path = saved / report
+        for conflict in (archive + b': FAILED\n', b'0' * 64 + b'  ' + archive + b'\n'):
+            with damaged_file(path, path.read_bytes() + conflict):
+                assert not accepts(seal()), 'Contradictory archive report accepted'
+    print('PASS rejected missing or conflicting 564g archive evidence')
+    versions = record['toolchain']
+
+    def reject_versions(changed):
+        record['toolchain'] = changed
+        original = (saved / 'log').read_bytes()
+        log = original.replace(versions.encode(), changed.encode())
+        assert log != original, 'Toolchain mutation missed the log'
+        with damaged_file(saved / 'toolchain', changed.encode()), damaged_file(saved / 'log', log):
+            assert not accepts(seal()), 'Incomplete or contradictory toolchain accepted'
+        record['toolchain'] = versions
+
+    compiler = next(line for line in versions.splitlines(True) if line.startswith('Free Pascal '))
+    reject_versions(common)
+    for line in private.splitlines(True):
+        reject_versions(versions.replace(line, ''))
+    reject_versions(versions + 'Win64 Free Pascal 0.1\n')
+    reject_versions(versions.replace(compiler, '', 1))
+    reject_versions(versions.replace(compiler, 'Free Pascal unknown\n', 1))
+    reject_versions(versions + 'Free Pascal 0.1\n')
+    wrong_log = build_log.replace(compiler.encode(), b'Free Pascal 0.1\n', 1)
+    with damaged_file(saved / 'log', wrong_log + archive_line + archive_ok):
+        assert not accepts(seal()), 'Different compiler in log accepted'
+    for banner, wrong in ((win_banner, win_banner.replace(b'3.4.0', b'3.2.2')),
+                          (win_banner, win_banner.replace(b'3.4.0', b'9.8.7')),
+                          (ide_banner, ide_banner.replace(b'9.8.7', b'3.4.0'))):
+        wrong_log = build_log.replace(banner, wrong)
+        with damaged_file(saved / 'log', wrong_log + archive_line + archive_ok):
+            assert not accepts(seal()), 'Compiler version for another target accepted'
+    for report in ('log', 'callbacks', 'host'):
+        path = saved / report
+        with damaged_file(path, path.read_bytes() + b'Free Pascal Compiler version 0.1 for x86_64\n'):
+            assert not accepts(seal()), 'Contradictory compiler banner accepted'
+    assert accepts(seal()), 'Restored toolchain rejected'
+    print('PASS rejected missing or conflicting tool versions')
+    with damaged_file(saved / 'status', b'NOT RUN host archive and patch\n' + (saved / 'status').read_bytes()):
+        assert not accepts(seal()), 'Contradictory skipped checks accepted'
+    with damaged_file(saved / 'results', public):
+        assert not accepts(seal()), 'Missing host results accepted'
+    for field, wrong in [('selection', [*selection[:-1], -1]), ('inputs', {})]:
+        changed = {**json.loads(receipts[receipt]), field: wrong}
+        with damaged_file(receipt, json.dumps(changed).encode()):
+            assert not accepts(seal()), f'Conflicting {field} accepted'
+    with damaged_file(saved / 'win64', win64.splitlines(keepends=True)[1].encode()):
+        assert not accepts(seal()), 'Missing standalone Win64 output accepted'
+    for name in ('examples/willowbrook.sketchboard', 'build/paint/plan.png'):
+        with damaged_file(builds / name, b'wrong'):
+            record['outputs'][name] = details(b'wrong')
+            assert not accepts(seal()), f'Unapproved {name} accepted'
+        record['outputs'][name] = details((builds / name).read_bytes())
+    for name in ('notices.txt', 'results.txt'):
+        with damaged_file(saved / name, b'wrong'):
+            assert not accepts(seal()), f'Wrong {name} reference accepted'
+    print('PASS rejected conflicting full-build results, receipts, hashes and retained files')
+    for name in ('build/paint/willowbrook.pdf', 'build/portrait.pdf', 'build/colour.pdf', 'build/sketchboard'):
+        original = record['outputs'].pop(name)
+        with damaged_file(builds / name, None):
+            assert not accepts(seal()), f'Missing {name} accepted'
+        record['outputs'][name] = original
+    for name in ('colour.ppm', 'colour-right.ppm', 'colour-bottom.ppm'):
+        with damaged_file(saved / name, None):
+            assert not accepts(seal()), f'Missing {name} accepted'
+        with damaged_file(saved / name, b'P6\n1 1\n255\n\xa0\xc0\xe1'):
+            assert not accepts(seal()), f'Wrong paper colour in {name} accepted'
+    print('PASS rejected missing binaries, PDFs and paper colour reports')
+
+    for name in ('guidance', 'publication', 'worktree'):
+        for invalid in ((saved / name).read_bytes() * 2, (saved / 'editor').read_bytes()):
+            with damaged_file(saved / name, invalid):
+                assert not accepts(seal()), f'Conflicting {name} accepted'
+    print('PASS rejected duplicate and substituted safeguards')
+
+    def reject_preserved(name, case, data):
+        with damaged_file(saved / name, data):
+            assert not accepts(seal()), f'Accepted {case} in preserved reports'
+
+    reject_bad_pdfs(saved, reject_preserved)
+    listing = (saved / 'images').read_bytes()
+    reject_preserved('images', 'mask on page 2', listing + b'2 40 mask 12 12 - 1 1 image no 123 0 1 1 2B 1%\n')
+    for kind in (b'image', b'smask'):
+        rows = [line for line in listing.splitlines(keepends=True) if line.split()[2:3] == [kind]]
+        reject_preserved('images', f'duplicate {kind} number', listing.replace(rows[0], rows[1], 1))
+    landscape = (saved / 'landscape').read_bytes()
+    padded = re.sub(rb'(?m)^Page size:.*$', rb'\g<0>  ', landscape)
+    with damaged_file(saved / 'landscape', padded):
+        assert accepts(seal()), 'Valid page size with trailing spaces rejected'
+    assert accepts(seal()), 'Restored PDF reports rejected'
+    print('PASS rejected contradictory PDF reports after relocation')
+
+    # A matching digest cannot establish that an older capture checked for hidden edits.
+    legacy = {**identity, 'version': 1, 'source': dict(source)}
+    del legacy['source']['executable_edits']
+    with damaged_file(saved / 'identity.json', json.dumps(legacy).encode()):
+        record.update(legacy)
+        assert not accepts(seal()), 'Pre-check source identity accepted'
+        record.update(identity)
+    assert accepts(seal()), 'Restored source identity rejected'
+
+    # Replay a failure after the first successful private build. Only that
+    # target has a receipt for this run, even if an older binary survives.
+    partial = tmp / 'interrupted'
+    partial.mkdir()
+    identity['run'] = str(partial)
+    (partial / 'identity.json').write_text(json.dumps(identity))
+    (partial / 'status').write_text('Running applications\n')
+    (partial / 'ide').write_text(str(new) + '\n')
+    (partial / 'scratch').write_text(str(builds) + '\n')
+    shutil.copy2(saved / 'sketchboard.lpi.json', partial)
+    subprocess.run(['python3', '-B', tool, 'finish', partial, 'FAIL applications', '1'],
+                   env=env, check=True, capture_output=True)
+    failed = json.loads((partial / 'record.json').read_text())
+    standalone = 'Sketchboard/build/sketchboard'
+    assert failed['result'] == 'FAIL applications' and failed['exit'] == 1
+    assert failed['applications'] == {standalone: details((new / standalone).read_bytes())}
+    print('PASS only completed builds recorded after a later failure')
 
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -129,6 +442,115 @@ with tempfile.TemporaryDirectory() as tmp:
         with damaged_file(repo / path, data):
             reject(path, status)
 
+    def assert_hidden(name, **options):
+        status = subprocess.check_output(['git', 'status', '--porcelain', '--', name],
+                                         cwd=repo, env={**env, **options})
+        assert not status, status
+
+    hidden = 'tools/test_worktree.py'
+    for flag in ('assume-unchanged', 'skip-worktree'):
+        with damaged_file(repo / hidden, b"raise SystemExit('hidden check executed')\n"):
+            subprocess.run(['git', 'update-index', '--' + flag, hidden], cwd=repo, env=env, check=True)
+            assert_hidden(hidden)
+            reject(flag + ' edit', 'BLOCKED prerequisites', log_line='Evidence unavailable: hidden index entry')
+            subprocess.run(['git', 'update-index', '--no-' + flag, hidden], cwd=repo, env=env, check=True)
+
+    readme = repo / 'README.md'
+    with damaged_file(readme, readme.read_bytes().replace(b'\n', b'\r\n')):
+        subprocess.run(['git', 'add', 'README.md'], cwd=repo, env=env, check=True, capture_output=True)
+        assert_hidden('README.md')
+        reject('normalised byte edit', 'BLOCKED prerequisites', L=tmp,
+               log_line='Evidence unavailable: hidden worktree edit')
+    subprocess.run(['git', 'add', 'README.md'], cwd=repo, env=env, check=True)
+
+    notice = repo / 'COPYING'
+    mode = notice.stat().st_mode
+    notice.chmod(mode ^ 0o100)
+    ignore_mode = dict(GIT_CONFIG_COUNT='1', GIT_CONFIG_KEY_0='core.filemode', GIT_CONFIG_VALUE_0='false')
+    assert_hidden('COPYING', **ignore_mode)
+    reject('ignored executable bit', 'BLOCKED prerequisites', L=tmp, **ignore_mode,
+           log_line='Evidence unavailable: hidden worktree edit')
+    with damaged_file(notice, b'visible change'):
+        reject('ignored executable bit beside visible edit', 'BLOCKED prerequisites', L=tmp, **ignore_mode,
+               log_line='Evidence unavailable: hidden worktree edit')
+    notice.chmod(mode)
+
+    with damaged_file(readme, b'visible edit'):
+        mode = readme.stat().st_mode
+        identities = []
+        for permissions in (mode, mode ^ 0o100):
+            readme.chmod(permissions)
+            blocked, evidence, status = run_check('tools/check', L=tmp)
+            assert blocked.returncode and status[-1] == 'BLOCKED prerequisites'
+            identities.append(json.loads((evidence / 'record.json').read_text())['source'])
+        readme.chmod(mode)
+        before, after = identities
+        assert before['edits'] == after['edits'] and before['changes'] == after['changes']
+        assert before != after, 'Executable change on edited file invisible to capture'
+        print('PASS visible edits retain executable state')
+
+    def fixture_git(*args):
+        return subprocess.check_output(['git', *args], cwd=repo, env=env, text=True).strip()
+
+    with tempfile.TemporaryDirectory(dir=tmp) as broken:
+        git = Path(broken) / 'git'
+        git.write_text('''#!/bin/sh
+set -eu
+case "$*" in
+    *"ls-files "*)
+        case "$FAULT" in
+            truncated) printf '%s' 'H 100644 unfinished'; exit 0 ;;
+            empty) exit 0 ;;
+            prefix) if [ "$3" = -v ]; then "$REAL_GIT" "$@" | head -z -n 1; exit 0; fi ;;
+            both) "$REAL_GIT" "$@" | head -z -n 1; exit 0 ;;
+        esac ;;
+    *"ls-tree "*) if [ "$FAULT" = tree ]; then "$REAL_GIT" "$@" | head -z -n -1; exit 0; fi ;;
+    *"status "*) if [ "$FAULT" = warning ]; then echo "unreadable directory" >&2; fi ;;
+esac
+exec "$REAL_GIT" "$@"
+''')
+        git.chmod(0o700)
+        for fault in ('truncated', 'empty', 'warning', 'prefix', 'both'):
+            reject(fault + ' Git scan', 'BLOCKED prerequisites', L=tmp,
+                   log_line='Evidence unavailable: incomplete Git output', FAULT=fault,
+                   PATH=broken + os.pathsep + env['PATH'], REAL_GIT=shutil.which('git'))
+
+        last = fixture_git('ls-tree', '-r', '--name-only', 'HEAD').splitlines()[-1]
+        fixture_git('rm', '--cached', last)
+        reject('truncated tree with staged deletion', 'BLOCKED prerequisites', L=tmp,
+               log_line='Evidence unavailable: incomplete Git output', FAULT='tree',
+               PATH=broken + os.pathsep + env['PATH'], REAL_GIT=shutil.which('git'))
+        fixture_git('restore', '--staged', '--', last)
+
+    link = repo / 'linked-input'
+    link.symlink_to(readme)
+    reject('untracked symlink', 'BLOCKED prerequisites', L=tmp,
+           log_line='Evidence unavailable: unsupported source edit')
+    link.unlink()
+
+    added = repo / 'staged-input'
+    added.write_text('staged')
+    fixture_git('add', added.name)
+    fixture_git('rm', '--cached', 'README.md')
+    blocked, evidence, status = run_check('tools/check', L=tmp)
+    assert blocked.returncode and status[-1] == 'BLOCKED prerequisites'
+    edits = json.loads((evidence / 'record.json').read_text())['source']['edits']
+    assert {'A  staged-input', 'D  README.md', '?? README.md'} <= set(edits)
+    fixture_git('restore', '--staged', '--', added.name, 'README.md')
+    added.unlink()
+    print('PASS recorded staged addition and deletion')
+
+    original_tree = fixture_git('rev-parse', 'HEAD^{tree}')
+    substitute = fixture_git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                             'commit-tree', 'HEAD:tools', '-m', 'Substitute tree')
+    fixture_git('replace', 'HEAD', substitute)
+    assert fixture_git('rev-parse', 'HEAD^{tree}') != original_tree
+    blocked, evidence, status = run_check('tools/check', L=tmp)
+    assert blocked.returncode and status[-1] == 'BLOCKED prerequisites'
+    assert json.loads((evidence / 'record.json').read_text())['source']['tree'] == original_tree
+    fixture_git('replace', '-d', 'HEAD')
+    print('PASS recorded original tree despite local replacement')
+
     guide = repo / '.agents/skills/navvie-worktree/SKILL.md'
     original = guide.read_bytes()
     with damaged_file(guide, original + b'\nSee [build instructions](#build-and-debug-both-targets).\n'):
@@ -165,8 +587,25 @@ with tempfile.TemporaryDirectory() as tmp:
         tar = Path(broken) / 'tar'
         tar.write_text('#!/bin/sh\necho "Synthetic tar failure" >&2\nexit 1\n')
         tar.chmod(0o700)
-        reject('failed extraction', 'FAIL staging', log_line='Synthetic tar failure',
-               PATH=broken + os.pathsep + env['PATH'])
+        with damaged_file(repo / 'README.md', b'local edit'):
+            run = reject('failed extraction', 'FAIL staging', log_line='Synthetic tar failure',
+                         PATH=broken + os.pathsep + env['PATH'])
+        # The extraction failed before any editor test could record its paths.
+        scratch, = (repo / 'build').glob('verify-*')
+        assert (run / 'scratch').read_text() == str(scratch) + '\n'
+        print('PASS scratch location survives failed staging')
+        record = json.loads((run / 'record.json').read_text())
+        assert record['source']['root'] == str(repo)
+        assert record['source']['commit'] == subprocess.check_output(
+            ['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip()
+        assert record['source']['tree'] == subprocess.check_output(
+            ['git', 'rev-parse', 'HEAD^{tree}'], cwd=repo, text=True).strip()
+        assert record['source']['changes']['README.md'] == sha256(b'local edit').hexdigest()
+        assert record['result'] == 'FAIL staging' and record['exit'] != 0
+        assert record['scratch'] == str(scratch) and 'git version' in record['toolchain']
+        assert record['references']['src/review/SHA256SUMS'] == sha256(
+            (repo / 'src/review/SHA256SUMS').read_bytes()).hexdigest()
+        print('PASS failed run preserves source, references and outcome')
 
     damage('licensing/AggPas.txt', None, 'FAIL notices')
     damage('licensing/README.md', b'Incomplete notices', 'FAIL notices')
@@ -202,6 +641,21 @@ with tempfile.TemporaryDirectory() as tmp:
     damage('tools/test_guidance.py', b'', 'FAIL safeguards')
     damage('tools/test_worktree.py', b'', 'FAIL safeguards')
     damage('tools/test_publication.py', (repo / 'tools/test_worktree.py').read_bytes(), 'FAIL safeguards')
+
+    # Capture PDF output from the real tool with one extra conflicting field.
+    info = Path(tmp) / 'pdfinfo'
+    info.write_text('''#!/bin/sh
+set -eu
+"$REAL_INFO" "$@"
+if [ "$1" = paint/willowbrook.pdf ]; then
+    echo "Page rot: 90"
+fi
+''')
+    info.chmod(0o700)
+    reject('contradictory PDF during capture', 'FAIL exports', REAL_INFO=shutil.which('pdfinfo'),
+           log_line='Evidence unavailable: inconsistent landscape Page rot',
+           PATH=tmp + os.pathsep + env['PATH'])
+    info.unlink()
 
     # Corrupt the real rasteriser output after rendering. Leave the reference untouched.
     renderer = Path(tmp) / 'pdftoppm'
