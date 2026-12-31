@@ -430,18 +430,19 @@ with tempfile.TemporaryDirectory() as tmp:
         git.write_text('''#!/bin/sh
 set -eu
 case "$*" in
-    *"ls-files -v "*)
+    *"ls-files "*)
         case "$FAULT" in
             truncated) printf '%s' 'H 100644 unfinished'; exit 0 ;;
             empty) exit 0 ;;
-            prefix) "$REAL_GIT" "$@" | head -z -n 1; exit 0 ;;
+            prefix) if [ "$3" = -v ]; then "$REAL_GIT" "$@" | head -z -n 1; exit 0; fi ;;
+            both) "$REAL_GIT" "$@" | head -z -n 1; exit 0 ;;
         esac ;;
     *"status "*) if [ "$FAULT" = warning ]; then echo "unreadable directory" >&2; fi ;;
 esac
 exec "$REAL_GIT" "$@"
 ''')
         git.chmod(0o700)
-        for fault in ('truncated', 'empty', 'warning', 'prefix'):
+        for fault in ('truncated', 'empty', 'warning', 'prefix', 'both'):
             reject(fault + ' Git scan', 'BLOCKED prerequisites', L=tmp,
                    log_line='Evidence unavailable: incomplete Git output', FAULT=fault,
                    PATH=broken + os.pathsep + env['PATH'], REAL_GIT=shutil.which('git'))
@@ -454,6 +455,18 @@ exec "$REAL_GIT" "$@"
 
     def fixture_git(*args):
         return subprocess.check_output(['git', *args], cwd=repo, env=env, text=True).strip()
+
+    added = repo / 'staged-input'
+    added.write_text('staged')
+    fixture_git('add', added.name)
+    fixture_git('rm', '--cached', 'README.md')
+    blocked, evidence, status = run_check('tools/check', L=tmp)
+    assert blocked.returncode and status[-1] == 'BLOCKED prerequisites'
+    edits = json.loads((evidence / 'record.json').read_text())['source']['edits']
+    assert {'A  staged-input', 'D  README.md', '?? README.md'} <= set(edits)
+    fixture_git('restore', '--staged', '--', added.name, 'README.md')
+    added.unlink()
+    print('PASS recorded staged addition and deletion')
 
     original_tree = fixture_git('rev-parse', 'HEAD^{tree}')
     substitute = fixture_git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
