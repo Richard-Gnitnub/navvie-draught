@@ -16,6 +16,7 @@ type
     procedure CheckDrawing;
     procedure CheckTransforms;
     procedure CheckSnap;
+    procedure CheckResizeSnap;
     procedure CheckPageEdgeSnap;
     procedure CheckGuideView;
     procedure CheckHits;
@@ -157,6 +158,31 @@ begin
     Rev := Revision;
     Drag(120,130,124,130);
     Assert((Revision=Rev) and not Modified and (RedoStack.Count=1),'Stationary snap changed history');
+  end;
+end;
+
+procedure TTestCanvas.CheckResizeSnap;
+var VisibleGrid: Boolean; Paper: TJSONObject;
+begin
+  for VisibleGrid:=False to True do begin
+    Replace(NewDrawing(297,210));
+    Choose(stRect);
+    Drag(74,134,86,150);
+    CheckBounds(22,52,28,60);
+    Paper := PaperSettings(Doc);
+    Paper.Floats['spacing'] := 20;
+    Paper.Booleans['snap'] := True;
+    Paper.Booleans['guides'] := VisibleGrid;
+    Doc.Objects['paper'] := Paper;
+    // Snapping 29 to 20 would move the right edge past the fixed left edge.
+    Drag(86,150,88,150);
+    CheckBounds(22,52,29,60);
+    Undo;
+    SelectAll;
+    CheckBounds(22,52,28,60);
+    // The top would snap onto the bottom. The left can still snap to 0.
+    Drag(74,134,38,132);
+    CheckBounds(0,51,28,60);
   end;
 end;
 
@@ -482,6 +508,7 @@ begin
     Board.CheckDrawing;
     Board.CheckTransforms;
     Board.CheckSnap;
+    Board.CheckResizeSnap;
     Board.CheckPageEdgeSnap;
     Board.CheckGuideView;
     Board.CheckHits;

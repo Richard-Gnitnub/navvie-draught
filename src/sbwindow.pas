@@ -397,14 +397,22 @@ begin
   Btn(FSetup,'Add title',16,548,232,acTitle,@ClickAction);
 end;
 
+function PageDimension(Doc,Paper: TJSONObject; I: Integer): Double;
+begin
+  case I of
+    0,1: Result := Doc.Arrays['page'].Floats[I];
+    2..5: Result := Paper.Arrays['margins'].Floats[I-2];
+    else Result := Paper.Floats['spacing'];
+  end;
+end;
+
 procedure TSketchboardForm.ShowPage;
 var I: Integer; Paper: TJSONObject;
 begin
   Paper := PaperSettings(Editor.Doc);
   try
-    for I:=0 to 1 do FDimensions[I].Text := FloatToStr(Editor.Doc.Arrays['page'].Floats[I]);
-    for I:=0 to 3 do FDimensions[I+2].Text := FloatToStr(Paper.Arrays['margins'].Floats[I]);
-    FDimensions[6].Text := FloatToStr(Paper.Floats['spacing']);
+    for I:=0 to High(FDimensions) do
+      FDimensions[I].Text := FloatToStr(PageDimension(Editor.Doc,Paper,I));
     FGuides.Checked := Paper.Booleans['guides'];
     FSnap.Checked := Paper.Booleans['snap'];
     FPageColour.Text := Paper.Strings['colour'];
@@ -425,6 +433,9 @@ begin
       Same := (FGuides.Checked=Paper.Booleans['guides']) and (FSnap.Checked=Paper.Booleans['snap'])
         and SameText(Trim(FPageColour.Text),Paper.Strings['colour']);
       for I:=0 to High(Values) do begin
+        // The displayed value can be rounded. Keep the saved precision until edited.
+        Values[I] := PageDimension(Editor.Doc,Paper,I);
+        if Trim(FDimensions[I].Text)=FloatToStr(Values[I]) then Continue;
         Values[I] := StrToFloatDef(Trim(FDimensions[I].Text),-1);
         if IsNan(Values[I]) or IsInfinite(Values[I]) then Values[I] := -1;
         if I<2 then begin

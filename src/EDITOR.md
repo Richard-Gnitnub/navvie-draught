@@ -86,7 +86,9 @@ Closing the linked window hides it until you reopen it in the same session. **Ne
 - **Add title** selects the Title style. Click on the page to place the lettering. Double-click the title to edit it later.
 - **Open** also accepts SK9 files for **page settings only**. This starts a separate sheet. SK9 artwork, fonts, trackplan and links remain in the original file and are not loaded. Save your new work separately as a `.sketchboard` drawing. Keep the original SK9 for its contents.
 
-**PDF** exports one page with vector track, lines, curves and shapes. Pictures and lettering use embedded images with transparency. PDF text cannot be selected. **PNG** exports at 300 dpi up to 64 megapixels. Use PDF for larger pages. Keep the editable file for later changes.
+**PDF** exports one page with vector track, lines, curves and shapes. Pictures and lettering use embedded images with transparency. PDF text cannot be selected. **PNG** exports at 300 dpi up to 64 megapixels. For larger pages, use PDF and keep the editable drawing.
+
+**Large PDFs.** Sketchboard accepts custom pages up to 10,000 mm on each side. Some readers may clip or reject a PDF if either side exceeds 14,400 points (5,080 mm). Before printing or sharing a large drawing, check the page size and all four edges in the intended reader. [Issue #35](https://github.com/Richard-Gnitnub/navvie-draught/issues/35) tracks compatibility checks.
 
 ## Code and drawing format
 

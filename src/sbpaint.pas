@@ -573,8 +573,8 @@ begin
     C.AggImageResample := AGG_ResampleOnZoomOut;
   end else if (Paper.R<>255) or (Paper.G<>255) or (Paper.B<>255) then
     C.PDF.Pages[0].AddObject(TPDFFreeFormString.Create(C.PDF,'q '+Num(Paper.R/255)+' '+
-      Num(Paper.G/255)+' '+Num(Paper.B/255)+' rg 0 0 '+Num(Doc.Arrays['page'].Floats[0])+
-      ' '+Num(Doc.Arrays['page'].Floats[1])+' re f Q'#10));
+      Num(Paper.G/255)+' '+Num(Paper.B/255)+' rg 0 0 '+Num(W*MMPerPoint)+
+      ' '+Num(H*MMPerPoint)+' re f Q'#10));
   Items := Doc.Arrays['items'];
   for Behind := True downto False do begin
     if (Backdrop = nil) and not Behind and not Doc.Nulls['track'] then DrawTrack(C, Doc, View);
@@ -713,7 +713,8 @@ begin
     Page.AddObject(TPDFFreeFormString.Create(PDF, Num(1/MMPerPoint) + ' 0 0 ' +
       Num(-1/MMPerPoint) + ' 0 ' + IntToStr(Paper.H) + ' cm 1 J 1 j'#10));
     C.PDF := PDF;
-    Render(C, Doc, 0, 0, IdentityMatrix);
+    // Fill the rounded page in full. Artwork keeps its original millimetre scale.
+    Render(C, Doc, Paper.W, Paper.H, IdentityMatrix);
     PDF.SaveToStream(OutFile);
     // fpPDF 3.2.2 hardcodes 1.3 even with soft masks. A same-length header
     // declares the required PDF level without changing any object offsets.

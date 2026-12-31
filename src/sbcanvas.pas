@@ -991,7 +991,7 @@ begin
 end;
 
 function TSketchCanvas.DragMatrix: TSBMatrix;
-var A,B: TPointF; SX,SY: Double;
+var A,B,Target: TPointF; SX,SY: Double;
 begin
   A := ToPage(FOrigin)-FAnchor;
   B := ToPage(FLast)-FAnchor;
@@ -1003,8 +1003,12 @@ begin
     gsRotate: Result := Pivot(FAnchor,ArcTan2(B.Y,B.X)-ArcTan2(A.Y,A.X),1,1);
     gsResize:
       begin
-        B := Snapped(FHandle+(B-A))-FAnchor;
+        Target := FHandle+(B-A);
+        B := Snapped(Target)-FAnchor;
         A := FHandle-FAnchor;
+        // Keep the dragged coordinate if its guide reaches or crosses the fixed corner.
+        if B.X*A.X<=0 then B.X := Target.X-FAnchor.X;
+        if B.Y*A.Y<=0 then B.Y := Target.Y-FAnchor.Y;
         SX:=1; SY:=1;
         if Abs(A.X)>0.01 then SX := EnsureRange(B.X/A.X,0.01,100.0);
         if Abs(A.Y)>0.01 then SY := EnsureRange(B.Y/A.Y,0.01,100.0);

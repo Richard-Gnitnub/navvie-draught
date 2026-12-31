@@ -277,6 +277,62 @@ begin
   Result := True;
 end;
 
+procedure CheckFractionalPage(const Size: string);
+const Path = 'build/fractional.sketchboard';
+var W,H: Double; Artwork: string; Rev: QWord;
+begin
+  with Window.Editor do begin
+    Replace(ParseDrawing(StringReplace(Block,'297,210',Size,[])));
+    W := Doc.Arrays['page'].Floats[0];
+    H := Doc.Arrays['page'].Floats[1];
+    Artwork := Items.AsJSON;
+    SaveDrawing(Doc,Path);
+    Window.LoadFile(Path);
+    Button('Page setup').Click;
+    Rev := Revision;
+    Button('Apply page').Click;
+    Assert((Revision=Rev) and not Modified,'Unchanged fractional page altered history');
+    Field('MarginLeft').Text := '3';
+    Button('Apply page').Click;
+    Assert((Doc.Find('paper')<>nil) and (Doc.Objects['paper'].Arrays['margins'].Floats[0]=3),
+      'Margin rejected on fractional page');
+    Assert((Doc.Arrays['page'].Floats[0]=W) and (Doc.Arrays['page'].Floats[1]=H),
+      'Margin edit changed page size');
+    Assert(Items.AsJSON=Artwork,'Margin edit refitted artwork');
+    Button('Done').Click;
+    MarkSaved;
+  end;
+end;
+
+procedure CheckFractionalSettings;
+const Path = 'build/fractional-settings.sketchboard';
+var Sheet: TJSONObject; Rev: QWord; Settings: string;
+begin
+  Sheet := ParseDrawing(StringReplace(Block,'297,210','100.12345678901234,100',[]));
+  try
+    Sheet.Add('paper',PaperSettings(Sheet));
+    Sheet.Objects['paper'].Arrays['margins'].Floats[1] := 5.123456789012345;
+    Sheet.Objects['paper'].Floats['spacing'] := 25.12345678901234;
+    SaveDrawing(Sheet,Path);
+  finally
+    Sheet.Free;
+  end;
+  Window.LoadFile(Path);
+  with Window.Editor do begin
+    Button('Page setup').Click;
+    Settings := Doc.Objects['paper'].AsJSON;
+    Rev := Revision;
+    Button('Apply page').Click;
+    Assert((Revision=Rev) and not Modified,'Unchanged fractional settings altered history');
+    Field('PageWidth').Text := '120';
+    Button('Apply page').Click;
+    Assert((Doc.Arrays['page'].Floats[0]=120) and (Doc.Objects['paper'].AsJSON=Settings),
+      'Resize changed fractional settings');
+    Button('Done').Click;
+    MarkSaved;
+  end;
+end;
+
 procedure CheckTitle;
 var Prompt: TLettering;
 begin
@@ -328,6 +384,9 @@ begin
     CheckPaper;
     CheckPaperColour;
     CheckGuides;
+    CheckFractionalPage('100.12345678901234,100');
+    CheckFractionalPage('49,25.12345678901234');
+    CheckFractionalSettings;
     CheckTitle;
     Window.LoadFile('examples/willowbrook.sketchboard',True);
     Window.Show;
