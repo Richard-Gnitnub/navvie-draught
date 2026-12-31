@@ -302,6 +302,7 @@ def test_preserved_builds(run, outputs, tmp, tool):
 
     reject_bad_pdfs(saved, reject_preserved)
     listing = (saved / 'images').read_bytes()
+    reject_preserved('images', 'mask on page 2', listing + b'2 40 mask 12 12 - 1 1 image no 123 0 1 1 2B 1%\n')
     for kind in (b'image', b'smask'):
         rows = [line for line in listing.splitlines(keepends=True) if line.split()[2:3] == [kind]]
         reject_preserved('images', f'duplicate {kind} number', listing.replace(rows[0], rows[1], 1))
@@ -311,6 +312,15 @@ def test_preserved_builds(run, outputs, tmp, tool):
         assert accepts(seal()), 'Valid page size with trailing spaces rejected'
     assert accepts(seal()), 'Restored PDF reports rejected'
     print('PASS rejected contradictory PDF reports after relocation')
+
+    # A matching digest cannot establish that an older capture checked for hidden edits.
+    legacy = {**identity, 'version': 1, 'source': dict(source)}
+    del legacy['source']['executable_edits']
+    with damaged_file(saved / 'identity.json', json.dumps(legacy).encode()):
+        record.update(legacy)
+        assert not accepts(seal()), 'Pre-check source identity accepted'
+        record.update(identity)
+    assert accepts(seal()), 'Restored source identity rejected'
 
     # Replay a failure after the first successful private build. Only that
     # target has a receipt for this run, even if an older binary survives.
@@ -414,6 +424,32 @@ with tempfile.TemporaryDirectory() as tmp:
         assert before['edits'] == after['edits'] and before['changes'] == after['changes']
         assert before != after, 'Executable change on edited file invisible to capture'
         print('PASS visible edits retain executable state')
+
+    with tempfile.TemporaryDirectory(dir=tmp) as broken:
+        git = Path(broken) / 'git'
+        git.write_text('''#!/bin/sh
+set -eu
+case "$*" in
+    *"ls-files "*)
+        case "$FAULT" in
+            truncated) printf '%s' 'H 100644 unfinished'; exit 0 ;;
+            empty) exit 0 ;;
+        esac ;;
+    *"status "*) if [ "$FAULT" = warning ]; then echo "unreadable directory" >&2; fi ;;
+esac
+exec "$REAL_GIT" "$@"
+''')
+        git.chmod(0o700)
+        for fault in ('truncated', 'empty', 'warning'):
+            reject(fault + ' Git scan', 'BLOCKED prerequisites', L=tmp,
+                   log_line='Evidence unavailable: incomplete Git output', FAULT=fault,
+                   PATH=broken + os.pathsep + env['PATH'], REAL_GIT=shutil.which('git'))
+
+    link = repo / 'linked-input'
+    link.symlink_to(readme)
+    reject('untracked symlink', 'BLOCKED prerequisites', L=tmp,
+           log_line='Evidence unavailable: unsupported source edit')
+    link.unlink()
 
     guide = repo / '.agents/skills/navvie-worktree/SKILL.md'
     original = guide.read_bytes()

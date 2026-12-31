@@ -20,22 +20,34 @@ def digest(path):
 
 def source():
     def git(*args):
-        return subprocess.check_output(['git', '--no-optional-locks', *args]).decode(
-            'utf-8', 'surrogateescape').rstrip('\n')
+        result = subprocess.run(['git', '--no-optional-locks', *args], check=True, capture_output=True)
+        if result.stderr:
+            raise ValueError('incomplete Git output')
+        return os.fsdecode(result.stdout).removesuffix('\n')
 
-    edits = git('status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all')
-    edits = edits.split('\0')[:-1]
+    def records(*args):
+        data = git(*args)
+        if data and not data.endswith('\0'):
+            raise ValueError('incomplete Git output')
+        return data.split('\0')[:-1]
+
+    edits = records('status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all')
     changes = {}
     executable_edits = []
     for item in edits:
         path = Path(item[3:])
-        if path.is_file() and path.resolve() == Path.cwd() / path:
-            changes[item[3:]] = digest(path)
-            if path.stat().st_mode & 0o100:
-                executable_edits.append(item[3:])
+        if 'D' in item[:2] and not path.exists() and not path.is_symlink():
+            continue
+        if not path.is_file() or path.resolve() != Path.cwd() / path:
+            raise ValueError('unsupported source edit')
+        changes[item[3:]] = digest(path)
+        if path.stat().st_mode & 0o100:
+            executable_edits.append(item[3:])
     # Only the worktree column can explain a difference from the staged blob.
     unstaged = {item[3:]: item[1] for item in edits}
-    entries = git('ls-files', '-v', '--stage', '-z').split('\0')[:-1]
+    entries = records('ls-files', '-v', '--stage', '-z')
+    if not entries:
+        raise ValueError('incomplete Git output')
     for entry in entries:
         meta, name = entry.split('\t', 1)
         tag, mode, blob, stage = meta.split()
@@ -72,7 +84,7 @@ REFERENCES = {
 
 
 def start(run, mode):
-    record = dict(version=1, mode=mode, run=str(run), source=source(),
+    record = dict(version=2, mode=mode, run=str(run), source=source(),
                   references={name: digest(Path(name)) for name in REFERENCES if Path(name).is_file()})
     with (run / 'identity.json').open('x') as stream:
         json.dump(record, stream, indent=2)
@@ -232,16 +244,20 @@ def check_pdf(run):
             if len(fields) != 1 or not re.fullmatch(key + ': +' + value, fields[0]):
                 raise ValueError(f'inconsistent {name} {key}')
 
-    rows = [line.split() for line in (run / 'images').read_text().splitlines()]
+    counts = {'image': 0, 'smask': 0}
     numbers = set()
-    for kind in ('image', 'smask'):
-        entries = [row for row in rows if row[2:3] == [kind]]
-        if len(entries) != 20 or any(row[0] != '1' for row in entries):
-            raise ValueError(f'inconsistent PDF {kind} count or page')
-        for row in entries:
-            if not row[1].isdecimal() or int(row[1]) in numbers:
-                raise ValueError('invalid or duplicate PDF image number')
-            numbers.add(int(row[1]))
+    for line in (run / 'images').read_text().splitlines():
+        row = line.split()
+        if not line.strip(' -') or row[:3] == ['page', 'num', 'type']:
+            continue
+        if len(row) < 3 or row[0] != '1' or row[2] not in counts:
+            raise ValueError('unexpected PDF image or page')
+        if not row[1].isdecimal() or int(row[1]) in numbers:
+            raise ValueError('invalid or duplicate PDF image number')
+        numbers.add(int(row[1]))
+        counts[row[2]] += 1
+    if counts != {'image': 20, 'smask': 20}:
+        raise ValueError('inconsistent PDF image counts')
 
     for sample in ('colour', 'colour-right', 'colour-bottom'):
         if (run / (sample + '.ppm')).read_bytes() != b'P6\n1 1\n255\n\xa0\xc0\xe0':
@@ -250,7 +266,9 @@ def check_pdf(run):
 
 def check_run(run, record, status):
     mode = record['mode']
-    if (record['version'] != 1 or mode not in ('public', 'host', 'all') or
+    if record['version'] != 2 or 'executable_edits' not in record['source']:
+        raise ValueError('missing source checks for hidden edits')
+    if (mode not in ('public', 'host', 'all') or
             record['exit'] != 0 or record['result'] != 'PASS ' + mode):
         raise ValueError('expected a completed passing run')
     stages = ['notices', 'manifest', 'safeguards', 'staging', 'editor', 'callbacks']

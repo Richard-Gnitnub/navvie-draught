@@ -30,7 +30,7 @@ It also checks that a missing archive blocks both private commands. Synthetic ch
 
 Keep the original `Record SHA-256` from the command output in a separate trusted private record with the revision and exit code. The private run directory holds `record.json`, reports and any application receipts. The record ties the source root, branch, commit, tree, local edits, reference hashes, tool versions and outcome to the retained files, their sizes and SHA-256 hashes. The `scratch` file identifies the working directory as soon as it is created. Even a failed extraction can leave useful files there.
 
-The checker compares tracked files with the Git index before testing and again before recording success. It records visible edits and which edited files are executable. Hidden index flags, unreported byte or executable changes and unsupported entries block capture. Inspect the affected checkout before retrying.
+The checker compares tracked files with the Git index before testing and again before recording success. It records visible edits and which edited files are executable. Hidden index flags, unreported byte or executable changes and unsupported entries block capture. Incomplete Git output, warnings and unsupported paths also block capture. Inspect the affected checkout before retrying.
 
 Capture and recovery both require [the expected PDF reports](#export-checks). Each orientation needs a single page count, size and rotation, with one unrotated page. All 20 images and 20 soft masks must have distinct listing numbers and appear on page 1. The centre, right and bottom paper samples must match the expected colour.
 
@@ -45,7 +45,7 @@ python3 -B tools/evidence.py verify "$saved_run" "$digest" --map "$scratch" "$sa
 
 For relocated application outputs add `--map "$ide" "$saved_ide"` to the second command. Omit a mapping only when the corresponding original location still holds the recorded files. Require exit zero and the recorded passing mode and commit. A failure, missing record or missing trusted digest leaves historical verification unproven. Retain the files and investigate. Never rewrite a receipt to fix a path.
 
-Verification reads the preserved files without invoking a build or selecting a worktree. It establishes the integrity of that historical result. Check current source, toolchain, approval and review state separately before relying on it. Earlier runs without a record still require their original independent verification evidence.
+Verification reads the preserved files without invoking a build or selecting a worktree. It establishes the integrity of that historical result. Check current source, toolchain, approval and review state separately before relying on it. Version 1 records predate the checks for hidden edits. They and earlier runs without a record require independent source evidence. Preserve those records unchanged. Repeat verification on the intended revision to obtain a version 2 record.
 
 To test recovery, run the [local workflow replay](#github-actions). It moves a real public run and its build directory out of a disposable checkout, then verifies them after the original paths disappear. A separate fixture uses fictional binaries to test application receipts, partial builds and damaged archives. No private application files are needed.
 
