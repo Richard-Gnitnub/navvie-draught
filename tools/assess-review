@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Assess one private review snapshot from stdin. Never grants merge permission."""
+import argparse
+import json
+import re
+import sys
+from unicodedata import category
+
+
+def unique_keys(pairs):
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise ValueError('duplicate key')
+    return data
+
+
+def fields(row, names):
+    if not isinstance(row, dict) or set(row) != set(names.split()):
+        raise ValueError(f'expected fields {names}')
+
+
+def validate(review, head):
+    fields(review, 'headRefOid state isDraft reviewDecision mergeable mergeStateStatus '
+                   'protection required codeRabbit threads totalThreads')
+    fields(review['protection'], 'verified required')
+    fields(review['codeRabbit'], 'check notice commit_id blockingComments')
+    for rows in (review['required'], review['threads'], review['protection']['required'],
+                 review['codeRabbit']['blockingComments']):
+        if not isinstance(rows, list):
+            raise ValueError('expected an array')
+    for check in review['required']:
+        fields(check, 'name state headRefOid')
+    for value in (head, review['headRefOid'], review['codeRabbit']['commit_id'],
+                  *(check['headRefOid'] for check in review['required'])):
+        if value == '0' * 40 or not re.fullmatch('[0-9a-f]{40}', value):
+            raise ValueError('invalid head SHA')
+    for thread in review['threads']:
+        fields(thread, 'comment_id resolved deferral')
+
+
+def has_text(value, categories=('L', 'N', 'P', 'S')):
+    # Hangul fillers count as letters and blank Braille counts as a symbol.
+    blanks = '\u115f\u1160\u2800\u3164\uffa0'
+    return isinstance(value, str) and any(
+        category(char).startswith(categories) and char not in blanks for char in value)
+
+
+def complete_deferral(record, comment):
+    if not isinstance(record, dict) or set(record) != {
+            'limitation', 'followUp', 'ownerAcceptedRisk', 'authorisedComment'}:
+        return False
+    limitation = record.get('limitation')
+    link = record.get('followUp')
+    return (has_text(limitation, ('L', 'Nd'))
+            and isinstance(link, str) and re.fullmatch(
+                r'https://github\.com/Richard-Gnitnub/navvie-draught/issues/[1-9][0-9]*(#issuecomment-[1-9][0-9]*)?', link)
+            and record.get('ownerAcceptedRisk') is True
+            and type(record.get('authorisedComment')) is int and record['authorisedComment'] == comment)
+
+
+def assess(review, head):
+    if review['headRefOid'] != head:
+        return dict(headRefOid=head, evidenceHead=review['headRefOid'], blockers=['reassess changed head'],
+                    ready=False, mergePermission=False)
+    blockers = []
+    for field, expected in [('state', 'OPEN'), ('mergeable', 'MERGEABLE'), ('mergeStateStatus', 'CLEAN')]:
+        if review[field] != expected:
+            blockers.append(field)
+    if review['isDraft'] is not False:
+        blockers.append('isDraft')
+    notice = review['codeRabbit']
+    stale_notice = notice['commit_id'] != head
+    if stale_notice:
+        blockers.append('stale codeRabbit')
+    if any(check['headRefOid'] != head for check in review['required']):
+        blockers.append('stale required')
+    protection = review['protection']
+    if protection['verified'] is not True:
+        blockers.append('branch protection')
+    expected = protection['required']
+    checks = review['required']
+    names = [check['name'] for check in checks]
+    if (not expected or not all(has_text(name) for name in expected)
+            or len(set(expected)) != len(expected) or sorted(names) != sorted(expected)
+            or any(check['state'] != 'SUCCESS' for check in checks)):
+        blockers.append('required checks')
+    if review['reviewDecision'] != 'APPROVED':
+        blockers.append(review['reviewDecision'])
+    threads = review['threads']
+    ids = [row['comment_id'] for row in threads]
+    if (type(review['totalThreads']) is not int or len(threads) != review['totalThreads']
+            or any(type(i) is not int or i <= 0 for i in ids) or len(set(ids)) != len(ids)
+            or any(type(row['resolved']) is not bool for row in threads)):
+        blockers.append('incomplete discussions')
+        # A partial or contradictory list cannot identify a blocker or support a deferral.
+        threads = []
+    unresolved = [row['comment_id'] for row in threads if row['resolved'] is not True]
+    deferrals = {}
+    for row in threads:
+        if row['deferral'] is not None:
+            comment = row['comment_id']
+            valid = complete_deferral(row['deferral'], comment)
+            deferrals[comment] = 'complete' if valid else 'incomplete'
+            if not valid:
+                blockers.append(f'incomplete deferral {comment}')
+    if unresolved:
+        blockers.append('unresolved discussions')
+    if notice['check'] != 'SUCCESS':
+        blockers.append('CodeRabbit check')
+    blocking = notice['blockingComments']
+    if (stale_notice or any(type(comment) is not int for comment in blocking)
+            or len(set(blocking)) != len(blocking) or not set(blocking).issubset(unresolved)
+            or (blocking and notice['notice'] != 'WITHHELD')):
+        blockers.append('inconsistent notice')
+        blocking = []
+    if notice['notice'] != 'APPROVED':
+        blockers.append('CodeRabbit approval notice')
+    return dict(headRefOid=head, state=review['state'], isDraft=review['isDraft'],
+                reviewDecision=review['reviewDecision'], required=review['required'],
+                codeRabbit=review['codeRabbit'], mergeable=review['mergeable'],
+                mergeStateStatus=review['mergeStateStatus'], protection=review['protection'],
+                unresolved=unresolved, blockingDiscussions=blocking,
+                deferrals=deferrals, blockers=blockers, ready=not blockers, mergePermission=False)
+
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--head', action='append', required=True, help='independently rechecked PR head SHA')
+args = parser.parse_args()
+try:
+    if len(args.head) != 1:
+        raise ValueError('supply --head exactly once')
+    head = args.head[0]
+    snapshot = json.load(sys.stdin, object_pairs_hook=unique_keys)
+    validate(snapshot, head)
+    report = assess(snapshot, head)
+except (AttributeError, ValueError, TypeError, RecursionError) as error:
+    print(json.dumps(dict(ready=False, mergePermission=False, blockers=[f'Invalid evidence: {error}'])))
+    sys.exit(2)
+print(json.dumps(report, indent=2))
+sys.exit(0 if report['ready'] else 1)

@@ -40,6 +40,42 @@ Run `python3 -B tools/test_worktree.py --real-lsof` to check the installed tool 
 
 Read `classification` together with `ancestor` and `blockers`. The primary checkout is protected. A linked checkout can be integrated, active or uncertain. Ignored files require preservation even on a merged branch. A zero exit means inspection completed, including any reported blockers. The command never fetches, selects, moves files or grants permission to remove anything. Confirm task ownership, activity and successful installed selector status separately before acting.
 
+## Assess a blocked review
+
+Use `tools/assess-review --head "$current_head" < "$snapshot"` for a private, read-only assessment. Collect one complete snapshot for the same pull request and base, then independently read the full PR head again for `--head`. Always recheck formal approval, branch protection, required checks, the CodeRabbit notice, discussions and merge state against the same head, even when the SHA is unchanged. If the head changes, collect a fresh snapshot and reassess. Keep both the input and output private. This command cannot fetch, authenticate or change GitHub data.
+
+This fictional snapshot shows a green check with approval withheld for discussion 23. The command exits 1 even with complete evidence for a deferral.
+
+```sh
+tools/assess-review --head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa <<'JSON'
+{
+  "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "state": "OPEN", "isDraft": false, "reviewDecision": "CHANGES_REQUESTED",
+  "mergeable": "MERGEABLE", "mergeStateStatus": "BLOCKED",
+  "protection": {"verified": true, "required": ["Public"]},
+  "required": [{"name": "Public", "state": "SUCCESS",
+                "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}],
+  "codeRabbit": {"check": "SUCCESS", "notice": "WITHHELD", "blockingComments": [23],
+                 "commit_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+  "totalThreads": 2,
+  "threads": [{"comment_id": 22, "resolved": true, "deferral": null},
+              {"comment_id": 23, "resolved": false, "deferral": {
+    "limitation": "Some readers clip large sheets.",
+    "followUp": "https://github.com/Richard-Gnitnub/navvie-draught/issues/123",
+    "ownerAcceptedRisk": true, "authorisedComment": 23
+  }}]
+}
+JSON
+```
+
+Use exactly these fields. Combine the PR response with the following independently verified details.
+
+- Compare current base branch protection with the approved policy before setting `verified` to true. List all required check names from protection, then provide one current result per name. Use the PR head associated with each result. Verify the tested merge separately.
+- Record the CodeRabbit check and interpret its latest approval notice separately. Use `WITHHELD` and the first comment IDs of threads it names, or `APPROVED` and an empty list for confirmed approval. Set `commit_id` to the head covered by that notice. Keep GitHub’s formal `reviewDecision` independent.
+- Include every thread from all pages, even outdated and resolved threads. Take `totalThreads` from the source count. Use each thread’s first comment ID. Include `deferral` for each thread. Use `null` only after confirming no deferral applies. For a deferral verify the project issue link, limitation and owner decisions as described in the [review procedure](../.agents/skills/navvie-publish/SKILL.md#before-requesting-another-review). Describe the limitation in words, including at least one letter or digit. Record the exact authorised comment ID.
+
+Exit 0 means the supplied evidence supports technical readiness. Exit 1 reports blockers. Exit 2 rejects invalid input. No result authorises a reply, thread resolution or merge. Run `python3 -B tools/test_review.py` to exercise synthetic responses offline.
+
 ## Guard the public repository
 
 This is a maintainer control. Use the independent private register and a reviewed path inventory. Never generate the allowlist from the candidate being pushed. In the common Git directory, create a private `hooks/publication.json` with these fields.

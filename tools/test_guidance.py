@@ -88,6 +88,20 @@ def main():
         require(cue in header[2] and header[2] not in descriptions, f'Check the description for {name}')
         require(safeguard in text[header.end():], f'Missing procedure safeguard: {name}')
         descriptions.add(header[2])
+        if name == 'navvie-publish':
+            require('blocked reviews' in header[2], 'Missing blocked review route')
+            review = text.partition('\n## Before requesting another review\n')[2].split('\n## ', 1)[0]
+            for phrase in ('#assess-a-blocked-review', 'formal review decision', 'CodeRabbit’s approval notice',
+                           'CHANGES_REQUESTED', 'blocking thread', 'linked follow-up', 'documented limitation',
+                           'explicit owner acceptance of the risk', 'explicit authority to resolve that thread',
+                           'Never bulk-resolve, dismiss a review or weaken branch protection',
+                           'Always recheck formal approval, branch protection, required checks, '
+                           'the CodeRabbit notice, unresolved threads and merge state against the same head',
+                           'If the head changed, reassess all evidence', 'permission to merge'):
+                require(phrase in review, f'Missing review safeguard: {phrase}')
+    result = subprocess.run(['python3', '-B', 'tools/test_review.py'], cwd=ROOT, stdout=subprocess.PIPE)
+    require(result.returncode == 0 and result.stdout == b'PASS review decisions, blockers, deferrals and head changes\n',
+            'Missing or incorrect review result')
     print('PASS AGENTS.md and five Navvie skills')
 
 
