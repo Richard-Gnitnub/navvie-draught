@@ -213,6 +213,7 @@ if [[ $mode == all ]]; then
     printf '%s\n' "$ide" >"$run/ide"
     for project in Sketchboard/sketchboard.lpi Templot5/OpenTemplot2026_564.lpi; do
         test "$(realpath -e "$ide/active")" = "$root"
+        echo "Building $project"
         "$ide/tools/worktree" build "$ide/$project"
         test "$(realpath -e "$ide/active")" = "$root"
         cp "$ide/tools/${project##*/}.json" "$run/"

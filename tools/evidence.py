@@ -295,16 +295,20 @@ def check_toolchain(run, record, log):
             compilers[tool] = rows[0][len(prefix):].encode().partition(b'+')[0]
 
     # Debian adds a packaging suffix to compiler banners but not to fpc -iV.
-    def check_banners(report, allowed):
+    def check_banners(report, tool):
         for version in re.findall(rb'(?m)^Free Pascal Compiler version (\S+)', report):
-            if version.partition(b'+')[0] not in allowed:
-                raise ValueError('compiler banner contradicts toolchain')
+            if version.partition(b'+')[0] != compilers[tool]:
+                raise ValueError('compiler banner contradicts ' + tool)
 
-    check_banners(log, compilers.values())
-    native = {compilers['Free Pascal']}
-    check_banners((run / 'callbacks').read_bytes(), native)
+    if record['mode'] == 'all':
+        log, applications = log.split(b'\nBuilding Sketchboard/sketchboard.lpi\n')
+        editor, win64 = applications.split(b'\nBuilding Templot5/OpenTemplot2026_564.lpi\n')
+        check_banners(editor, 'IDE Free Pascal')
+        check_banners(win64, 'Win64 Free Pascal')
+    check_banners(log, 'Free Pascal')
+    check_banners((run / 'callbacks').read_bytes(), 'Free Pascal')
     if record['mode'] != 'public':
-        check_banners((run / 'host').read_bytes(), native)
+        check_banners((run / 'host').read_bytes(), 'Free Pascal')
 
 
 def check_archive(run, log):
