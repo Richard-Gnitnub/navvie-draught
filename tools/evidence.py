@@ -55,7 +55,9 @@ def source():
         if item[0] == 'A' or item[:2] == ' A':
             expected.add(item[3:])
         elif item[0] == 'D':
-            expected.discard(item[3:])
+            if item[3:] not in expected:
+                raise ValueError('incomplete Git output')
+            expected.remove(item[3:])
     if expected != {entry.partition('\t')[2] for entry in entries}:
         raise ValueError('incomplete Git output')
     for entry in entries:
