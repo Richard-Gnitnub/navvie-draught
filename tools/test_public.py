@@ -73,6 +73,15 @@ def test_workflow(repo, scratch):
     for name in ('guidance', 'landscape', 'portrait', 'images'):
         reject_evidence(name, f'missing {name}', None)
         reject_evidence(name, f'empty {name}', b'')
+    reject_bad_pdfs(receipt, reject_evidence)
+
+    status = (receipt / 'status').read_bytes()
+    reject_evidence('status', 'skipped callbacks', status.replace(b'Running callbacks\n', b''))
+    reject_evidence('results', 'empty results', b'')
+    test_portable(repo, receipt, Path(scratch), pin)
+
+
+def reject_bad_pdfs(receipt, reject_evidence):
     for name, other in (('landscape', 'portrait'), ('portrait', 'landscape')):
         reject_evidence(name, f'wrong {name} orientation', (receipt / other).read_bytes())
         pages = (receipt / name).read_bytes()
@@ -80,6 +89,8 @@ def test_workflow(repo, scratch):
         rotated = re.sub(rb'(?m)^Page rot: +0$', b'Page rot: 90', pages)
         reject_evidence(name, f'rotated {name}', rotated)
         reject_evidence(name, f'conflicting {name} rotation', pages + b'\nPage rot: 90\n')
+        reject_evidence(name, f'duplicate {name} page count', pages + b'Pages: 1\n')
+        reject_evidence(name, f'conflicting {name} size', pages + b'Page size: 1 x 1 pts\n')
 
     listing = (receipt / 'images').read_bytes()
     for kind in ('image', 'smask'):
@@ -89,11 +100,6 @@ def test_workflow(repo, scratch):
         reject_evidence('images', f'extra {kind} row', listing + row)
         wrong_page = re.sub(rb'^ *1 ', b'2 ', row)
         reject_evidence('images', f'{kind} on page 2', listing.replace(row, wrong_page, 1))
-
-    status = (receipt / 'status').read_bytes()
-    reject_evidence('status', 'skipped callbacks', status.replace(b'Running callbacks\n', b''))
-    reject_evidence('results', 'empty results', b'')
-    test_portable(repo, receipt, Path(scratch), pin)
 
 
 def test_portable(repo, run, tmp, pin):
@@ -280,6 +286,8 @@ def test_preserved_builds(run, outputs, tmp, tool):
     for name in ('colour.ppm', 'colour-right.ppm', 'colour-bottom.ppm'):
         with damaged_file(saved / name, None):
             assert not accepts(seal()), f'Missing {name} accepted'
+        with damaged_file(saved / name, b'P6\n1 1\n255\n\xa0\xc0\xe1'):
+            assert not accepts(seal()), f'Wrong paper colour in {name} accepted'
     print('PASS rejected missing binaries, PDFs and paper colour reports')
 
     for name in ('guidance', 'publication', 'worktree'):
@@ -287,6 +295,22 @@ def test_preserved_builds(run, outputs, tmp, tool):
             with damaged_file(saved / name, invalid):
                 assert not accepts(seal()), f'Conflicting {name} accepted'
     print('PASS rejected duplicate and substituted safeguards')
+
+    def reject_preserved(name, case, data):
+        with damaged_file(saved / name, data):
+            assert not accepts(seal()), f'Accepted {case} in preserved reports'
+
+    reject_bad_pdfs(saved, reject_preserved)
+    listing = (saved / 'images').read_bytes()
+    for kind in (b'image', b'smask'):
+        rows = [line for line in listing.splitlines(keepends=True) if line.split()[2:3] == [kind]]
+        reject_preserved('images', f'duplicate {kind} number', listing.replace(rows[0], rows[1], 1))
+    landscape = (saved / 'landscape').read_bytes()
+    padded = re.sub(rb'(?m)^Page size:.*$', rb'\g<0>  ', landscape)
+    with damaged_file(saved / 'landscape', padded):
+        assert accepts(seal()), 'Valid page size with trailing spaces rejected'
+    assert accepts(seal()), 'Restored PDF reports rejected'
+    print('PASS rejected contradictory PDF reports after relocation')
 
     # Replay a failure after the first successful private build. Only that
     # target has a receipt for this run, even if an older binary survives.
@@ -343,6 +367,53 @@ with tempfile.TemporaryDirectory() as tmp:
     def damage(path, data, status):
         with damaged_file(repo / path, data):
             reject(path, status)
+
+    def assert_hidden(name, **options):
+        status = subprocess.check_output(['git', 'status', '--porcelain', '--', name],
+                                         cwd=repo, env={**env, **options})
+        assert not status, status
+
+    hidden = 'tools/test_worktree.py'
+    for flag in ('assume-unchanged', 'skip-worktree'):
+        with damaged_file(repo / hidden, b"raise SystemExit('hidden check executed')\n"):
+            subprocess.run(['git', 'update-index', '--' + flag, hidden], cwd=repo, env=env, check=True)
+            assert_hidden(hidden)
+            reject(flag + ' edit', 'BLOCKED prerequisites', log_line='Evidence unavailable: hidden index entry')
+            subprocess.run(['git', 'update-index', '--no-' + flag, hidden], cwd=repo, env=env, check=True)
+
+    readme = repo / 'README.md'
+    with damaged_file(readme, readme.read_bytes().replace(b'\n', b'\r\n')):
+        subprocess.run(['git', 'add', 'README.md'], cwd=repo, env=env, check=True, capture_output=True)
+        assert_hidden('README.md')
+        reject('normalised byte edit', 'BLOCKED prerequisites', L=tmp,
+               log_line='Evidence unavailable: hidden worktree edit')
+    subprocess.run(['git', 'add', 'README.md'], cwd=repo, env=env, check=True)
+
+    notice = repo / 'COPYING'
+    mode = notice.stat().st_mode
+    notice.chmod(mode ^ 0o100)
+    ignore_mode = dict(GIT_CONFIG_COUNT='1', GIT_CONFIG_KEY_0='core.filemode', GIT_CONFIG_VALUE_0='false')
+    assert_hidden('COPYING', **ignore_mode)
+    reject('ignored executable bit', 'BLOCKED prerequisites', L=tmp, **ignore_mode,
+           log_line='Evidence unavailable: hidden worktree edit')
+    with damaged_file(notice, b'visible change'):
+        reject('ignored executable bit beside visible edit', 'BLOCKED prerequisites', L=tmp, **ignore_mode,
+               log_line='Evidence unavailable: hidden worktree edit')
+    notice.chmod(mode)
+
+    with damaged_file(readme, b'visible edit'):
+        mode = readme.stat().st_mode
+        identities = []
+        for permissions in (mode, mode ^ 0o100):
+            readme.chmod(permissions)
+            blocked, evidence, status = run_check('tools/check', L=tmp)
+            assert blocked.returncode and status[-1] == 'BLOCKED prerequisites'
+            identities.append(json.loads((evidence / 'record.json').read_text())['source'])
+        readme.chmod(mode)
+        before, after = identities
+        assert before['edits'] == after['edits'] and before['changes'] == after['changes']
+        assert before != after, 'Executable change on edited file invisible to capture'
+        print('PASS visible edits retain executable state')
 
     guide = repo / '.agents/skills/navvie-worktree/SKILL.md'
     original = guide.read_bytes()
@@ -434,6 +505,21 @@ with tempfile.TemporaryDirectory() as tmp:
     damage('tools/test_guidance.py', b'', 'FAIL safeguards')
     damage('tools/test_worktree.py', b'', 'FAIL safeguards')
     damage('tools/test_publication.py', (repo / 'tools/test_worktree.py').read_bytes(), 'FAIL safeguards')
+
+    # Capture PDF output from the real tool with one extra conflicting field.
+    info = Path(tmp) / 'pdfinfo'
+    info.write_text('''#!/bin/sh
+set -eu
+"$REAL_INFO" "$@"
+if [ "$1" = paint/willowbrook.pdf ]; then
+    echo "Page rot: 90"
+fi
+''')
+    info.chmod(0o700)
+    reject('contradictory PDF during capture', 'FAIL exports', REAL_INFO=shutil.which('pdfinfo'),
+           log_line='Evidence unavailable: inconsistent landscape Page rot',
+           PATH=tmp + os.pathsep + env['PATH'])
+    info.unlink()
 
     # Corrupt the real rasteriser output after rendering. Leave the reference untouched.
     renderer = Path(tmp) / 'pdftoppm'

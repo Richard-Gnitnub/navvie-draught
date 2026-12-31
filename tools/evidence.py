@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -25,15 +26,41 @@ def source():
     edits = git('status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all')
     edits = edits.split('\0')[:-1]
     changes = {}
+    executable_edits = []
     for item in edits:
         path = Path(item[3:])
         if path.is_file() and path.resolve() == Path.cwd() / path:
             changes[item[3:]] = digest(path)
-    index = git('ls-files', '--stage', '-z')
+            if path.stat().st_mode & 0o100:
+                executable_edits.append(item[3:])
+    # Only the worktree column can explain a difference from the staged blob.
+    unstaged = {item[3:]: item[1] for item in edits}
+    entries = git('ls-files', '-v', '--stage', '-z').split('\0')[:-1]
+    for entry in entries:
+        meta, name = entry.split('\t', 1)
+        tag, mode, blob, stage = meta.split()
+        if tag != 'H':
+            raise ValueError('hidden index entry')
+        path = Path(name)
+        if stage != '0' or mode not in ('100644', '100755') or path.resolve() != Path.cwd() / path:
+            raise ValueError('unsupported index entry')
+        if unstaged.get(name) == 'D' and not path.exists():
+            continue
+        if not path.is_file():
+            raise ValueError('hidden worktree edit')
+        visible = unstaged.get(name) in ('M', 'A')
+        if bool(path.stat().st_mode & 0o100) != (mode == '100755'):
+            if not visible or git('config', '--bool', '--default', 'true', 'core.filemode') != 'true':
+                raise ValueError('hidden worktree edit')
+        if not visible and git('hash-object', '--no-filters', '--', name) != blob:
+            raise ValueError('hidden worktree edit')
+    # Drop the flag prefix to keep the original ls-files --stage digest.
+    index = ''.join(entry[2:] + '\0' for entry in entries)
     return dict(root=str(Path.cwd()), branch=git('branch', '--show-current'),
                 commit=git('rev-parse', 'HEAD'), tree=git('rev-parse', 'HEAD^{tree}'),
                 git_dir=git('rev-parse', '--absolute-git-dir'), inode=Path.cwd().stat().st_ino,
-                edits=edits, changes=changes, index=hashlib.sha256(os.fsencode(index)).hexdigest())
+                edits=edits, changes=changes, executable_edits=executable_edits,
+                index=hashlib.sha256(os.fsencode(index)).hexdigest())
 
 
 REFERENCES = {
@@ -197,6 +224,30 @@ def check_results(run, mode):
             raise ValueError('inconsistent results in ' + name)
 
 
+def check_pdf(run):
+    for name, size in (('landscape', '842 x 595'), ('portrait', '595 x 842')):
+        lines = (run / name).read_text().splitlines()
+        for key, value in [('Pages', '1'), ('Page rot', '0'), ('Page size', size + r' pts( +\(A4\))? *')]:
+            fields = [line for line in lines if line.partition(':')[0].strip() == key]
+            if len(fields) != 1 or not re.fullmatch(key + ': +' + value, fields[0]):
+                raise ValueError(f'inconsistent {name} {key}')
+
+    rows = [line.split() for line in (run / 'images').read_text().splitlines()]
+    numbers = set()
+    for kind in ('image', 'smask'):
+        entries = [row for row in rows if row[2:3] == [kind]]
+        if len(entries) != 20 or any(row[0] != '1' for row in entries):
+            raise ValueError(f'inconsistent PDF {kind} count or page')
+        for row in entries:
+            if not row[1].isdecimal() or int(row[1]) in numbers:
+                raise ValueError('invalid or duplicate PDF image number')
+            numbers.add(int(row[1]))
+
+    for sample in ('colour', 'colour-right', 'colour-bottom'):
+        if (run / (sample + '.ppm')).read_bytes() != b'P6\n1 1\n255\n\xa0\xc0\xe0':
+            raise ValueError(f'wrong PDF paper colour in {sample}')
+
+
 def check_run(run, record, status):
     mode = record['mode']
     if (record['version'] != 1 or mode not in ('public', 'host', 'all') or
@@ -231,6 +282,7 @@ def check_run(run, record, status):
         raise ValueError('inconsistent scratch record')
     check_source(run, record)
     check_results(run, mode)
+    check_pdf(run)
     if mode == 'all':
         target = 'build/win64/sketchboard.exe'
         host = 'Templot5/TEMPLOT5_OUTPUT/templot_5.exe'
@@ -275,12 +327,15 @@ def main():
     check.add_argument('directory', type=Path)
     check.add_argument('sha256')
     check.add_argument('--map', type=Path, nargs=2, action='append', metavar=('ORIGINAL', 'PRESERVED'))
+    commands.add_parser('pdf', help='internal to tools/check').add_argument('directory', type=Path)
     for name in ('start', 'finish'):
         capture = commands.add_parser(name, help='internal to tools/check')
         capture.add_argument('directory', type=Path)
         capture.add_argument('values', nargs=1 if name == 'start' else 2)
     args = parser.parse_args()
-    if args.action == 'verify':
+    if args.action == 'pdf':
+        check_pdf(args.directory)
+    elif args.action == 'verify':
         verify(args.directory.absolute(), args.sha256, args.map)
     else:
         {'start': start, 'finish': finish}[args.action](args.directory, *args.values)
