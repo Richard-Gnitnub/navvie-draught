@@ -87,7 +87,20 @@ def main():
         require(header and header[1] == name, f'Invalid skill metadata or title: {name}')
         require(cue in header[2] and header[2] not in descriptions, f'Check the description for {name}')
         require(safeguard in text[header.end():], f'Missing procedure safeguard: {name}')
+        if name == 'navvie-publish':
+            procedure = CODE_OR_COMMENT.sub('', text).partition('\n## After a merge\n')[2].split('\n## ')[0]
+            controls = ('every acceptance criterion', 'explicit authority for that ticket', 'Recheck its state',
+                        'remaining prerequisites', 'no implementation authority')
+            require('post-merge ticket checks' in header[2] and all(term in procedure for term in controls),
+                    'Check post-merge delivery and closure safeguards')
+            diff = 'git --no-replace-objects diff --no-ext-diff --no-textconv --no-renames "$merge^1" "$merge" --'
+            require(diff in (ROOT / 'tools/README.md').read_text(encoding='utf-8').splitlines(),
+                    'Check the unmodified first-parent diff command')
         descriptions.add(header[2])
+    delivery = subprocess.run(['python3', '-B', 'tools/test_delivery.py'], cwd=ROOT, capture_output=True)
+    require(delivery.returncode == 0 and not delivery.stderr and delivery.stdout ==
+            b'PASS owner merge, delivery evidence, closure readback and remaining prerequisites\n',
+            'Check delivery assessment with tools/test_delivery.py')
     print('PASS AGENTS.md and five Navvie skills')
 
 

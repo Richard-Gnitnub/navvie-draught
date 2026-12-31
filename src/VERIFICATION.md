@@ -53,7 +53,7 @@ To test recovery, run the [local workflow replay](#github-actions). It moves a r
 
 ### Check project guidance
 
-Run `python3 -B tools/test_guidance.py` for the guidance check alone. It checks key phrases in each of the ten root instructions and five procedures, skill routes and fallbacks, names, distinct task descriptions, titles, links and the publication guard's public marker patterns. Review the meaning of any edits separately. Keep each skill's metadata to two plain, single-line fields, `name` then `description`. Use inline relative links to tracked files and simple heading anchors.
+Run `python3 -B tools/test_guidance.py` to check the project guidance, including offline tests of the publication procedures. Each test must exit successfully and produce its exact expected result. It checks key phrases in each of the ten root instructions and five procedures, skill routes and fallbacks, names, distinct task descriptions, titles, links and the publication guard's public marker patterns. Review the meaning of any edits separately. Keep each skill's metadata to two plain, single-line fields, `name` then `description`. Use inline relative links to tracked files and simple heading anchors.
 
 Check selection separately. In a fresh public clone, start a new session for each request below, without naming a skill. Confirm the client discovers the root instructions and all five skill entries from each starting directory. Only the relevant procedure and necessary references should load. Record actual file reads and decisions privately.
 

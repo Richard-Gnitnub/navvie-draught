@@ -78,6 +78,51 @@ A maintainer must review the staged diff, each outgoing commit and tag, changed 
 
 Local hooks can be bypassed or absent in another clone. Digest checks cannot identify arbitrary edits or excerpts. Never send historical sources, archives or derivatives to any hosted service. Neither this check nor a working build clears a combined executable for distribution.
 
+## Assess ticket delivery
+
+Use a trusted checkout after confirming the repository, refreshing `origin/main` separately and identifying the exact merge or squash commit. Set `main` and `merge` to their independently confirmed full commit IDs. The merge must lie on the first-parent history of `main`. Review the actual diff, including deletions and changes outside ticket scope.
+
+```sh
+git --no-replace-objects diff --no-ext-diff --no-textconv --no-renames "$merge^1" "$merge" --
+tools/assess-delivery --main "$main" --merge "$merge" \
+  --criteria "$criteria" --evidence "$evidence" --tracker "$tracker"
+```
+
+Supply each input once. Use three private JSON files. These fictional examples show one ticket. Replace the two revision placeholders with full commit IDs.
+
+- **Criteria** come from the approved scope, independently of test output. Key every intended ticket by number and every applicable criterion by its text or stable ID. List each required change as Git status, space and path. Use `A`, `M`, `D` or `T` for addition, modification, deletion or type change. Split renames into deletion and addition. For a preservation requirement use `= AGENTS.md` with the literal path. The entry must exist in both the first parent and merged tree with the same object ID and mode. Check `preserved` alongside the actual changes.
+
+  ```json
+  {"18":{"Save":["A save.pas"]}}
+  ```
+
+- **Evidence** records your review of the merged changes against each criterion and the supporting test. Verify the original source, job or run, inputs, result and tested commit first. Record `PASS` only when the diff implements the criterion and the evidence proves it. A matching path alone proves no behaviour. Use `FAIL` for unmet requirements, `DISPUTED` for contested findings, and `BLOCKED` or `NOT RUN` for unavailable verification. Describe gaps in `evidence`. Use optional `limitation` only for independently accepted limits. A test must cover the exact merge unless `"scope":"content"` explicitly permits an unchanged content check on an identical Git tree. Never transfer a CI run or live observation between revisions.
+
+  ```json
+  {"merge":"MERGE_ID","tickets":{"18":{"Save":{"tested":"MERGE_ID","result":"PASS","evidence":"Run 7, save test and reviewed diff"}}}}
+  ```
+
+- **Tracker** must reflect a fresh read of each ticket in this repository, including every page of its direct dependents (`blocking`) and their prerequisites (`blockedBy`). Use exactly the fields below. Resolve conflicting observations before preparing the file.
+
+  - Key each intended ticket by its decimal number. Include `number`, `state`, `stateReason` and `blocking`.
+  - Use positive integer issue numbers throughout. For `OPEN`, the reason is `null` or `REOPENED`. For `CLOSED`, use `COMPLETED`, `NOT_PLANNED` or `DUPLICATE`.
+  - Both `blocking` and `blockedBy` contain the original `totalCount` and the complete `nodes` list.
+  - Each dependent contains `number` and `blockedBy`. It may also include `state` and `stateReason` together.
+  - Each prerequisite contains `number`, `state` and `stateReason`. Shared dependents must have identical prerequisites under every intended ticket they depend on.
+
+  After a separately authorised closure, supply a new snapshot and repeat the command with `--expect-closed 18` for that ticket. Repeat the flag for each authorised closure. Require `confirmed` and verify `CLOSED` with reason `COMPLETED`.
+
+  ```json
+  {"18":{"number":18,"state":"CLOSED","stateReason":"COMPLETED","blocking":{"totalCount":1,"nodes":[
+    {"number":28,"blockedBy":{"totalCount":2,"nodes":[
+      {"number":18,"state":"CLOSED","stateReason":"COMPLETED"},
+      {"number":19,"state":"OPEN","stateReason":null}
+    ]}}
+  ]}}}
+  ```
+
+Read `delivery` with each criterion, `attention`, `closure` and `remaining`. Here ticket 28 still needs 19. Only completed prerequisites clear, and inconsistent delivery on a reviewed ticket keeps it outstanding. Exit 0 means verified delivery and consistent observations, even if a delivered ticket remains open. Exit 1 flags gaps, disputes or tracker discrepancies. Exit 2 means the assessment is unavailable. Keep the report private. This offline check cannot authenticate supplied data or authorise closure or further work.
+
 ## Full local verification
 
 Set the following with `git config --local navvie.<key> <absolute-path>` in the public repository. These values stay in local Git configuration.

@@ -641,6 +641,10 @@ exec "$REAL_GIT" "$@"
     damage('tools/test_guidance.py', b'', 'FAIL safeguards')
     damage('tools/test_worktree.py', b'', 'FAIL safeguards')
     damage('tools/test_publication.py', (repo / 'tools/test_worktree.py').read_bytes(), 'FAIL safeguards')
+    reject_guidance('.agents/skills/navvie-publish/SKILL.md', b'explicit authority for that ticket', b'any approval')
+    result = b"print('PASS owner merge, delivery evidence, closure readback and remaining prerequisites')\n"
+    for report in (None, b'', b"print('PASS')", result * 2, result + b'raise SystemExit(1)'):
+        damage('tools/test_delivery.py', report, 'FAIL safeguards')
 
     # Capture PDF output from the real tool with one extra conflicting field.
     info = Path(tmp) / 'pdfinfo'
