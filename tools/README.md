@@ -40,6 +40,42 @@ Run `python3 -B tools/test_worktree.py --real-lsof` to check the installed tool 
 
 Read `classification` together with `ancestor` and `blockers`. The primary checkout is protected. A linked checkout can be integrated, active or uncertain. Ignored files require preservation even on a merged branch. A zero exit means inspection completed, including any reported blockers. The command never fetches, selects, moves files or grants permission to remove anything. Confirm task ownership, activity and successful installed selector status separately before acting.
 
+## Verify worktree retirement
+
+Follow the [six retirement steps](../.agents/skills/navvie-worktree/SKILL.md#retire-a-task-worktree). Use a trusted checkout that will remain. Run the ordinary inspection first and report only its counts and blockers with the path, branch and tip. The following checks read local state. They never move files, change selection or grant removal authority.
+
+Use absolute paths. In Bash, put the verified main commit and **all** linked expectations in `trees`. The example has one retiring checkout and one retained checkout. Adapt the list to the actual registrations. Use new private output files outside every checkout and outside the dedicated, empty preservation directory. Check each command's exit status before continuing. Keep each SHA-256 separately with the task record.
+
+```sh
+umask 077
+set -o noclobber
+trees=(--main "$main_commit" --expect "$other" "$other_branch" "$other_commit")
+candidate=("${trees[@]}" --expect "$task" "$branch" "$task_commit")
+tools/inspect-worktrees "${candidate[@]}" --inventory "$task" "$saved" > "$inventory" &&
+  sha256sum "$inventory"
+```
+
+Capture once before any move, including for zero ignored files. Check the count and bytes against inspection. This versioned JSON binds the checkout identity and expected selection to the destination. It records relative names, sizes, modes, user and group IDs, nanosecond modification times and SHA-256 for every ignored file. Preserve drawings, SK9 and BOX files, binaries, receipts, scratch outputs and unknown files alike. Stop on links, unsupported entries or incomplete scans. Keep private records and trusted digests off hosted services.
+
+Only with separate permission, move the inventoried files to `$saved`, preserving the relative layout and metadata. Keep an empty directory there for an empty inventory. Retain the original inventory and pin even if preservation fails. Compare the affected [verification runs and mappings](../src/VERIFICATION.md#recover-a-verification-run) separately. Never regenerate the inventory from the destination or the emptied checkout.
+
+After the selector checks in step 4, use the **original** inventory SHA-256 for step 5. If the retiring tree was selected, the expected replacement is clean main. Otherwise keep the existing selection. The inspector checks the recorded identity and all 13 source links. Successful installed selector `status` remains mandatory.
+
+```sh
+tools/inspect-worktrees "${candidate[@]}" --before "$task" "$saved" "$inventory_sha" > "$before" &&
+  sha256sum "$before"
+```
+
+This reconstructs the inventory from the entire destination and compares its digest. Any missing, extra or changed file blocks eligibility. The final inspection requires a clean, idle, integrated linked checkout with no ignored files. The result names the eligible path and records every local branch tip, the remaining registrations and expected selection. Recheck immediately before the separately authorised, non-forced operation. Keep the tree on any failure, delay or change.
+
+For step 6, omit only the removed checkout from the expectations. Use the original before SHA-256.
+
+```sh
+tools/inspect-worktrees "${trees[@]}" --after "$task" "$before_sha"
+```
+
+Require exit zero and the exact retired path. This checks absence of the directory and registration and compares the surviving state with the pinned result. Investigate any difference before proceeding. A snapshot cannot rule out concurrent activity after inspection.
+
 ## Assess a blocked review
 
 Use `tools/assess-review --head "$current_head" < "$snapshot"` for a private, read-only assessment. Collect one complete snapshot for the same pull request and base, then independently read the full PR head again for `--head`. Always recheck formal approval, branch protection, required checks, the CodeRabbit notice, discussions and merge state against the same head, even when the SHA is unchanged. If the head changes, collect a fresh snapshot and reassess. Keep both the input and output private. This command cannot fetch, authenticate or change GitHub data.

@@ -118,6 +118,195 @@ with tempfile.TemporaryDirectory() as tmp:
     assert clean['owner'] == task.owner() and clean['head'] == tip and clean['branch'] == 'feature'
     assert clean['classification'] == 'integrated' and clean['ancestor'] is True
 
+    finished = root / 'tasks/finished'
+    finished.parent.mkdir()
+    saved = root / 'preserved'
+    git(repo, 'worktree', 'add', '-b', 'finished', finished)
+    run('select', task)
+
+    def retirement(*options, success=True, changed=None):
+        command = [SOURCE / 'inspect-worktrees', '--main', tip, '--expect', task, 'feature', tip]
+        if options[0] != '--after':
+            command.extend(['--expect', finished, 'finished', tip])
+        before = snapshot()
+        result = subprocess.run([*command, *options], cwd=repo, env=inspection_env, capture_output=True)
+        current = snapshot()
+        if changed:
+            assert current.pop(changed) != before.pop(changed)
+        assert current == before, 'Retirement check modified the repository, evidence or selector'
+        assert (result.returncode == 0) == success, (options, result.stdout, result.stderr)
+        if not success:
+            assert result.returncode == 1 and not result.stdout and b'Traceback' not in result.stderr
+        return result.stdout
+
+    (repo / '.git/info/exclude').write_text('scratch/\n*.BOX\n')
+    (finished / 'scratch').mkdir()
+    samples = {'scratch/drawing\n1.sketchboard': b'abc', 'scratch/page.SK9': b'sk9',
+               'layout.BOX': b'plan', 'scratch/tool.exe': b'\0\1', 'scratch/build.lpi.json': b'{}',
+               'scratch/unknown': b''}
+    for name, content in samples.items():
+        (finished / name).write_bytes(content)
+    (finished / 'scratch/tool.exe').chmod(0o750)
+    capture = ('--inventory', finished, saved)
+    original = retirement(*capture)
+    manifest = json.loads(original)
+    assert manifest['source'] == str(finished) and manifest['destination'] == str(saved)
+    assert manifest['branch'] == 'finished' and manifest['head'] == tip
+    assert (manifest['count'], manifest['bytes']) == (6, 14)
+    assert set(manifest['files']) == set(samples)
+    for name, content in samples.items():
+        meta = (finished / name).stat()
+        assert manifest['files'][name] == dict(bytes=len(content), mode=meta.st_mode & 0o7777,
+                                               uid=meta.st_uid, gid=meta.st_gid, mtime_ns=meta.st_mtime_ns,
+                                               sha256=hashlib.sha256(content).hexdigest())
+
+    retirement('--inventory', finished, task / 'backup', success=False)
+
+    saved.mkdir()
+    for name in ('scratch', 'layout.BOX'):
+        (finished / name).rename(saved / name)
+    retirement(*capture, success=False)  # Never replace the inventory with an empty one after moving.
+    check = ('--before', finished, saved, hashlib.sha256(original).hexdigest())
+    assert json.loads(retirement(*check))['eligible'] == str(finished)
+    retirement('--before', task, saved, check[-1], *check, success=False)
+    unknown = saved / 'scratch/unknown'
+    unknown.rename(root / 'missing')
+    retirement(*check, success=False)
+    (root / 'missing').rename(unknown)
+
+    plan = saved / 'layout.BOX'
+    times = (plan.stat().st_atime_ns, plan.stat().st_mtime_ns)
+    plan.write_bytes(b'lost')
+    os.utime(plan, ns=times)
+    retirement(*check, success=False)
+    plan.write_bytes(b'plan')
+    os.utime(plan, ns=(times[0], times[1] + 10**9))
+    retirement(*check, success=False)
+    os.utime(plan, ns=times)
+    binary = saved / 'scratch/tool.exe'
+    binary.chmod(0o640)
+    retirement(*check, success=False)
+    binary.chmod(0o750)
+    extra = saved / 'scratch/unlisted'
+    extra.touch()
+    retirement(*check, success=False)
+    extra.unlink()
+    extra.symlink_to(unknown)
+    retirement(*check, success=False)
+    extra.unlink()
+    retirement(*check[:-1], '0' * 64, success=False)
+    assert json.loads(retirement(*check))['eligible'] == str(finished)
+
+    leftover = finished / 'scratch/left.sketchboard'
+    leftover.parent.mkdir()
+    leftover.write_bytes(b'keep')
+    retirement(*check, success=False)
+    # Both status scans can lose the same complete record.
+    silent = tools / 'git'
+    inspection_env['REAL_GIT'] = shutil.which('git')
+    silent.write_text('#!/bin/sh\ncase "$*" in *finished*status*) exit 0;; esac\nexec "$REAL_GIT" "$@"\n')
+    silent.chmod(0o755)
+    retirement(*check, success=False)
+    leftover.unlink()
+    stage = finished / 'src/sbmodel.pas'
+    stage.write_text('unreported staging')
+    git(finished, 'add', 'src/sbmodel.pas')
+    retirement(*check, success=False)
+    silent.unlink()
+    git(finished, 'restore', '--staged', '--worktree', 'src/sbmodel.pas')
+
+    for target in ('Sketchboard', 'Templot5'):
+        link = root / target / 'sbmodel.pas'
+        expected_link = link.readlink()
+        link.unlink()
+        link.symlink_to(stage)
+        retirement(*check, success=False)
+        link.unlink()
+        link.symlink_to(expected_link)
+
+    run('select', repo)
+    retirement(*check, success=False)
+    run('select', task)
+
+    git(repo, 'worktree', 'lock', finished)
+    retirement(*check, success=False)
+    git(repo, 'worktree', 'unlock', finished)
+    lsof.write_text(idle + 'echo "p$$"\n')
+    retirement(*check, success=False)
+    lsof.write_text(idle)
+    # An editor saves a tracked file after the first pair of status scans.
+    lsof.write_text(idle + 'case "$3" in */finished) echo late > "$3/src/sbmodel.pas";; esac\n')
+    retirement(*check, success=False, changed=stage)
+    assert stage.read_bytes() == b'late\n'
+    lsof.write_text(idle)
+    git(finished, 'restore', 'src/sbmodel.pas')
+    git(finished, 'update-index', '--skip-worktree', 'src/sbmodel.pas')
+    retirement(*check, success=False)
+    git(finished, 'update-index', '--no-skip-worktree', 'src/sbmodel.pas')
+    run('select', finished)
+    retirement(*check, success=False)
+    empty = root / 'empty'
+    empty.mkdir()
+    no_files = retirement('--inventory', finished, empty)
+    assert json.loads(no_files)['files'] == {}
+    run('select', repo)
+    reselected = ('--before', finished, empty, hashlib.sha256(no_files).hexdigest())
+    assert json.loads(retirement(*reselected))['eligible'] == str(finished)
+    (src / 'sbmodel.pas').write_text('dirty')
+    run('status', success=False)
+    retirement(*reselected, success=False)
+    git(repo, 'add', 'src/sbmodel.pas')
+    silent.write_text('#!/bin/sh\ncase "$*" in */main*status*) exit 0;; esac\nexec "$REAL_GIT" "$@"\n')
+    silent.chmod(0o755)
+    retirement(*reselected, success=False)
+    git(repo, 'restore', '--staged', '--worktree', 'src/sbmodel.pas')
+    (repo / 'unreported').touch()
+    retirement(*reselected, success=False)
+    (repo / 'unreported').unlink()
+    silent.unlink()
+    lsof.write_text(idle + 'case "$3" in */finished) echo late > src/sbmodel.pas;; esac\n')
+    retirement(*reselected, success=False, changed=src / 'sbmodel.pas')
+    run('status', success=False)
+    lsof.write_text(idle)
+    git(repo, 'restore', 'src/sbmodel.pas')
+    run('select', task)
+    assert 'feature' in run('status')
+
+    git(repo, 'branch', 'retained', tip)
+    silent.write_text('#!/bin/sh\ncase "$*" in *show-ref*) "$REAL_GIT" "$@" | head -n -1; exit;; esac\n'
+                      'exec "$REAL_GIT" "$@"\n')
+    silent.chmod(0o755)
+    retirement(*check, success=False)
+    silent.unlink()
+    before = retirement(*check)
+    after = ('--after', finished, hashlib.sha256(before).hexdigest())
+    heads = ['git', '-C', repo, 'show-ref', '--heads']
+    old_heads = subprocess.check_output(heads)
+    selection = (tools / 'selected.json').read_bytes()
+    git(repo, '-c', 'core.fsmonitor=false', '-c', 'core.trustctime=true', 'worktree', 'remove', finished)
+    assert not finished.exists() and subprocess.check_output(heads) == old_heads
+    assert (tools / 'selected.json').read_bytes() == selection and 'feature' in run('status')
+    assert json.loads(retirement(*after))['retired'] == str(finished)
+    # A loop prevents checking the path, even though Git has dropped the registration.
+    finished.parent.rmdir()
+    finished.parent.symlink_to(finished.parent)
+    retirement(*after, success=False)
+    finished.parent.unlink()
+    finished.parent.mkdir()
+
+    # Movement of a branch with no checkout cannot be seen in the registrations.
+    other = subprocess.check_output(
+        ['git', '-C', repo, '-c', 'user.name=Developer', '-c', 'user.email=dev@example.invalid',
+         'commit-tree', 'HEAD^{tree}', '-p', tip, '-m', 'unexpected move'], text=True).strip()
+    git(repo, 'update-ref', 'refs/heads/retained', other, tip)
+    retirement(*after, success=False)
+    git(repo, 'update-ref', '-d', 'refs/heads/retained', other)
+    retirement(*after, success=False)
+    git(repo, 'update-ref', 'refs/heads/retained', tip)
+    assert json.loads(retirement(*after))['retired'] == str(finished)
+    run('select', repo)
+    retirement(*after, success=False)
+
     monitor = tools / 'monitor'
     monitor.write_text('#!/bin/sh\ntouch "$0.called"\nprintf "token\\0/\\0"\n')
     monitor.chmod(0o755)
