@@ -30,6 +30,10 @@ It also checks that a missing archive blocks both private commands. Synthetic ch
 
 Keep the original `Record SHA-256` from the command output in a separate trusted private record with the revision and exit code. The private run directory holds `record.json`, reports and any application receipts. The record ties the source root, branch, commit, tree, local edits, reference hashes, tool versions and outcome to the retained files, their sizes and SHA-256 hashes. The `scratch` file identifies the working directory as soon as it is created. Even a failed extraction can leave useful files there.
 
+The checker compares tracked files with the Git index before testing and again before recording success. It records visible edits and which edited files are executable. Hidden index flags, unreported byte or executable changes and unsupported entries block capture. Inspect the affected checkout before retrying.
+
+Capture and recovery both require [the expected PDF reports](#export-checks). Each orientation needs a single page count, size and rotation, with one unrotated page. All 20 images and 20 soft masks must have distinct listing numbers and appear on page 1. The centre, right and bottom paper samples must match the expected colour.
+
 Before an authorised move preserve the entire run directory and its scratch directory. For a full build also preserve both executables under their original paths relative to the IDE root. Keep the original receipts unchanged. Record each old and new location privately. Never commit or upload these records.
 
 From a trusted checkout verify the original run or a preserved copy. Supply absolute paths. Use the original digest recorded at capture, never a new value calculated from the copy under review.
