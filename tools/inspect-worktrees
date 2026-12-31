@@ -129,7 +129,50 @@ def selected_tree(common, records):
         return None
 
 
-def inspect(path, branch, head, flags, common, target, expected, selected):
+def pinned_record(file, pin):
+    def unique_keys(pairs):
+        fields = dict(pairs)
+        require(len(fields) == len(pairs), 'duplicate evidence field')
+        return fields
+
+    data = Path(file).read_bytes()
+    require(hashlib.sha256(data).hexdigest() == pin, 'evidence changed')
+    record = json.loads(data, object_pairs_hook=unique_keys)
+    require(isinstance(record, dict) and type(record.get('version')) is int and record['version'] == 1,
+            'invalid record')
+    return record
+
+
+def completed_test(row, proof, target):
+    record = pinned_record(*proof)
+    require(set(record) == {'version', 'repository', 'branch', 'purpose', 'pr', 'state', 'merged',
+                            'deliberate', 'baseline', 'head', 'authorised'}, 'incomplete test evidence')
+    require(type(record['pr']) is int and record['pr'] > 0 and
+            isinstance(record['purpose'], str) and any(c.isalnum() for c in record['purpose']),
+            'missing test purpose or pull request')
+    require(record['repository'] == value('.', 'remote', 'get-url', 'origin') and
+            record['branch'] == row['branch'] and record['head'] == row['head'] and
+            record['state'] == 'CLOSED' and record['merged'] is False and
+            record['deliberate'] is True, 'test closure not verified')
+    history = record['authorised']
+    require(isinstance(history, list) and history and history[-1] == row['head'], 'unexpected test tip')
+    parent = record['baseline']
+    for commit in history:
+        require(isinstance(commit, str) and re.fullmatch('[0-9a-f]{40}', commit), 'invalid commit ID')
+        # Read actual parent headers so an extra parent cannot disappear from a filtered log.
+        headers, separator, _ = git('.', 'cat-file', 'commit', commit).partition(b'\n\n')
+        parents = [line[7:].decode('ascii') for line in headers.splitlines() if line.startswith(b'parent ')]
+        require(separator and parents == [parent], 'unexpected test history')
+        parent = commit
+    git('.', 'merge-base', '--is-ancestor', record['baseline'], target)
+    original = git('.', 'rev-parse', '--verify', record['baseline'] + '^{tree}')
+    require(re.fullmatch(rb'[0-9a-f]{40}\n', original) and
+            original == git('.', 'rev-parse', '--verify', row['head'] + '^{tree}'), 'test did not restore baseline')
+    git(row['path'], 'diff-index', '--quiet', '--cached', row['head'], '--')
+    return record
+
+
+def inspect(path, branch, head, flags, common, target, expected, selected, proof=None):
     primary = path == common.parent
     blockers = ['primary checkout'] if primary else []
     row = dict(path=str(path), owner=None, branch=branch, head=head,
@@ -184,7 +227,15 @@ def inspect(path, branch, head, flags, common, target, expected, selected):
         unstaged = {item[3:] for item in records if item[1:2] in (b'M', b'T', b'D', b'A')}
         require(mismatches <= unstaged, 'hidden edits')
         require(expected == (branch, head), 'unexpected identity')
-        if not primary:
+        if proof and str(path) == proof[0]:
+            require(not primary and branch and not row['ancestor'], 'expected an unmerged test branch')
+            row['test'] = completed_test(row, proof[1:], target)
+            if blockers == ['unmerged commits']:
+                require(not local_files(path), 'unaccounted local files')
+                row['classification'] = 'completed test'
+            else:
+                row['classification'] = 'active'
+        elif not primary:
             row['classification'] = 'active' if blockers else 'integrated'
     except ValueError as err:
         blockers.append(str(err))
@@ -256,8 +307,11 @@ def retained(path, selected, records):
     require(heads.endswith(b'\n') and
             heads == git('.', 'for-each-ref', '--format=%(objectname) %(refname)', 'refs/heads/'),
             'incomplete branch listing')
+    branches = os.fsdecode(heads[:-1]).split('\n')
+    require(all(f'{head} refs/heads/{branch}' in branches for _, branch, head, _ in records if branch),
+            'registered branch changed')
     return encoded(dict(version=1, eligible=path, selection=checkout_identity(selected),
-                        worktrees=remaining, branches=os.fsdecode(heads[:-1]).split('\n')))
+                        worktrees=remaining, branches=branches))
 
 
 def retirement(args, rows, records, selected, common):
@@ -285,16 +339,26 @@ def retirement(args, rows, records, selected, common):
     if args.inventory:
         return data
     require(hashlib.sha256(data).hexdigest() == pin[0], 'preservation mismatch')
-    require(row['classification'] == 'integrated', 'checkout still active')
+    if args.test:
+        require(row['classification'] == 'completed test' and args.authority,
+                'unmerged checkout requires explicit authority')
+    else:
+        require(row['classification'] == 'integrated', 'checkout still active')
     git(path, 'diff-index', '--quiet', '--cached', 'HEAD', '--')
     require(not local_files(Path(path)), 'unaccounted local files')
     # Hashing a preserved build can take minutes. Repeat the retirement checks last.
     target = args.main
     registration, = [entry for entry in records if str(entry[0]) == path]
-    require(inspect(*registration, common, target, (row['branch'], row['head']), selected) == row
+    require(inspect(*registration, common, target, (row['branch'], row['head']), selected, args.test) == row
             and records == list(registrations()) and selected == selected_tree(common, records)
             and target == value('.', 'rev-parse', '--verify', 'refs/remotes/origin/main^{commit}'),
             'checkout changed during verification')
+    if args.authority:
+        approval = pinned_record(*args.authority)
+        require(approval.pop('retire_unmerged', None) is True and
+                approval == dict(version=1, source=path, branch=row['branch'], head=row['head'],
+                                 inventory_sha256=pin[0], test_sha256=args.test[-1]),
+                'wrong retirement authority')
     return retained(path, selected, records)
 
 
@@ -308,11 +372,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--main', action=Once, required=True, help='freshly verified origin/main commit')
     parser.add_argument('--expect', nargs=3, action='append', default=[], metavar=('PATH', 'BRANCH', 'HEAD'))
+    parser.add_argument('--test', action=Once, nargs=3, metavar=('PATH', 'RECORD', 'SHA256'))
+    parser.add_argument('--authority', action=Once, nargs=2, metavar=('RECORD', 'SHA256'))
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--inventory', action=Once, nargs=2, metavar=('PATH', 'DEST'))
     mode.add_argument('--before', action=Once, nargs=3, metavar=('PATH', 'DEST', 'INVENTORY_SHA256'))
     mode.add_argument('--after', action=Once, nargs=2, metavar=('PATH', 'BEFORE_SHA256'))
     args = parser.parse_args()
+    require(not args.authority or (args.before and args.test), 'unexpected retirement authority')
+    if args.test and (args.before or args.inventory or args.after):
+        require(not args.after and args.test[0] == (args.before or args.inventory)[0], 'wrong test checkout')
     target = value('.', 'rev-parse', '--verify', 'refs/remotes/origin/main^{commit}')
     require(args.main == target, 'unexpected origin/main')
     common = Path(value('.', 'rev-parse', '--path-format=absolute', '--git-common-dir'))
@@ -323,7 +392,9 @@ def main():
         require(Path(root) not in expected, 'duplicate expectation')
         expected[Path(root)] = branch, head
     selected = selected_tree(common, records)
-    rows = [inspect(path, branch, head, flags, common, target, expected.pop(path, None), selected)
+    if args.test:
+        require(any(str(path) == args.test[0] for path, *_ in records[1:]), 'unknown test checkout')
+    rows = [inspect(path, branch, head, flags, common, target, expected.pop(path, None), selected, args.test)
             for path, branch, head, flags in records]
     if records != list(registrations()):
         for row in rows:
@@ -333,8 +404,10 @@ def main():
                 row['classification'] = 'uncertain'
     require(target == value('.', 'rev-parse', '--verify', 'refs/remotes/origin/main^{commit}') and
             selected == selected_tree(common, records), 'reference or selection changed')
+    incomplete = bool(expected) or any(row.get('incomplete') for row in rows)
+    if args.test or args.inventory or args.before or args.after:
+        require(not incomplete, 'incomplete inspection')
     if args.inventory or args.before or args.after:
-        require(not expected and not any(row.get('incomplete') for row in rows), 'incomplete inspection')
         if rows[0]['selected']:
             require(not rows[0]['tracked'] and not rows[0]['untracked'], 'selected main is dirty')
         sys.stdout.buffer.write(retirement(args, rows, records, selected, common))
@@ -343,7 +416,7 @@ def main():
     if expected:
         report['missing'] = list(map(str, expected))
     print(json.dumps(report))
-    if expected or any(row.get('incomplete') for row in rows):
+    if incomplete:
         sys.exit(1)
 
 

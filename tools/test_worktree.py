@@ -124,10 +124,10 @@ with tempfile.TemporaryDirectory() as tmp:
     git(repo, 'worktree', 'add', '-b', 'finished', finished)
     run('select', task)
 
-    def retirement(*options, success=True, changed=None):
+    def retirement(*options, success=True, changed=None, head=tip):
         command = [SOURCE / 'inspect-worktrees', '--main', tip, '--expect', task, 'feature', tip]
         if options[0] != '--after':
-            command.extend(['--expect', finished, 'finished', tip])
+            command.extend(['--expect', finished, 'finished', head])
         before = snapshot()
         result = subprocess.run([*command, *options], cwd=repo, env=inspection_env, capture_output=True)
         current = snapshot()
@@ -204,7 +204,8 @@ with tempfile.TemporaryDirectory() as tmp:
     # Both status scans can lose the same complete record.
     silent = tools / 'git'
     inspection_env['REAL_GIT'] = shutil.which('git')
-    silent.write_text('#!/bin/sh\ncase "$*" in *finished*status*) exit 0;; esac\nexec "$REAL_GIT" "$@"\n')
+    omit_status = '#!/bin/sh\ncase "$*" in *finished*status*) exit 0;; esac\nexec "$REAL_GIT" "$@"\n'
+    silent.write_text(omit_status)
     silent.chmod(0o755)
     retirement(*check, success=False)
     leftover.unlink()
@@ -306,6 +307,139 @@ with tempfile.TemporaryDirectory() as tmp:
     assert json.loads(retirement(*after))['retired'] == str(finished)
     run('select', repo)
     retirement(*after, success=False)
+
+    # Like PR #17, a deliberately failing check followed by an exact restoration.
+    git(repo, 'worktree', 'add', finished, 'finished')
+    example = finished / 'src/examples/willowbrook.sketchboard'
+
+    def revision(message):
+        git(finished, '-c', 'user.name=Developer', '-c', 'user.email=dev@example.invalid',
+            'commit', '--allow-empty', '-am', message)
+        return subprocess.check_output(['git', '-C', finished, 'rev-parse', 'HEAD'], text=True).strip()
+
+    def pinned(name, record):
+        file = root / name
+        data = json.dumps(record).encode()
+        file.write_bytes(data)
+        return file, hashlib.sha256(data).hexdigest()
+
+    example.write_text('baseline ')
+    damage = revision('Exercise manifest failure')
+    example.write_text('baseline')
+    restored = revision('Restore the original input')
+    evidence = dict(version=1, repository=cfg['remote'], branch='finished', purpose='Check the manifest',
+                    pr=17, state='CLOSED', merged=False, deliberate=True, baseline=tip, head=restored,
+                    authorised=[damage, restored])
+    proof = ('--test', finished, *pinned('test.json', evidence))
+    completed = json.loads(retirement(*proof, head=restored))
+    test, = [row for row in completed['worktrees'] if row['path'] == str(finished)]
+    assert test['classification'] == 'completed test' and test['ancestor'] is False
+    assert test['test'] == evidence and 'unmerged commits' in test['blockers']
+    assert 'eligible' not in completed
+
+    # Neither status scan reports this staged edit. The index still differs from the restored tree.
+    example.write_text('staged')
+    git(finished, 'add', example)
+    silent.write_text(omit_status)
+    silent.chmod(0o755)
+    retirement(*proof, head=restored, success=False)
+    git(finished, 'restore', '--staged', '--worktree', example)
+    for name in ('draft.pas', 'remaining.BOX'):
+        hidden = finished / name
+        hidden.write_text('preserve')
+        retirement(*proof, head=restored, success=False)
+        hidden.unlink()
+    silent.unlink()
+
+    # Even a later empty commit cannot be concealed by moving the baseline off main.
+    later = revision('Later work with the same tree')
+    retirement(*proof, head=later, success=False)
+    shifted = dict(evidence, baseline=restored, head=later, authorised=[later])
+    retirement('--test', finished, *pinned('shifted.json', shifted), head=later, success=False)
+
+    # Following only the expected first parent would miss the later work.
+    merge = subprocess.check_output(
+        ['git', '-C', finished, '-c', 'user.name=Developer', '-c', 'user.email=dev@example.invalid',
+         'commit-tree', 'HEAD^{tree}', '-p', damage, '-p', later, '-m', 'Unexpected merge'], text=True).strip()
+    git(repo, 'update-ref', 'refs/heads/finished', merge, later)
+    merged_history = dict(evidence, head=merge, authorised=[damage, merge])
+    retirement('--test', finished, *pinned('merge.json', merged_history), head=merge, success=False)
+    git(repo, 'update-ref', 'refs/heads/finished', restored, merge)
+
+    # The same bytes with a changed executable bit are not a restoration.
+    for mode, content in ((0o755, 'baseline'), (0o644, 'baseline ')):
+        example.chmod(mode)
+        example.write_text(content)
+        later = revision('Further development')
+        retirement(*proof, head=later, success=False)
+        changed = dict(evidence, head=later, authorised=[damage, restored, later])
+        retirement('--test', finished, *pinned('changed.json', changed), head=later, success=False)
+        git(repo, 'update-ref', 'refs/heads/finished', restored, later)
+        git(finished, 'restore', '--staged', '--worktree', example)
+
+    # Even a genuine restoration cannot establish test purpose or deliberate closure.
+    for field, invalid in [('purpose', '  '), ('pr', True), ('pr', 0), ('version', True),
+                           ('state', 'OPEN'), ('deliberate', False), ('merged', True),
+                           ('branch', 'other'), ('repository', 'https://example.invalid/other.git')]:
+        invalid_proof = pinned('invalid.json', {**evidence, field: invalid})
+        retirement('--test', finished, *invalid_proof, head=restored, success=False)
+    retirement(*proof[:-1], '0' * 64, head=restored, success=False)
+    conflicting = root / 'duplicate.json'
+    contradictory = b'{"merged":true,' + proof[2].read_bytes()[1:]
+    conflicting.write_bytes(contradictory)
+    retirement('--test', finished, conflicting, hashlib.sha256(contradictory).hexdigest(),
+               head=restored, success=False)
+
+    # Dropping the intervening commit would hide work behind an identical tree.
+    for history in ([restored], [], [damage], [restored, damage], [damage, damage, restored],
+                    [damage[:10], restored], None):
+        incomplete = pinned('incomplete.json', dict(evidence, authorised=history))
+        retirement('--test', finished, *incomplete, head=restored, success=False)
+
+    # Completion and a verified inventory alone never authorise an unmerged checkout.
+    storage = root / 'test-storage'
+    storage.mkdir()
+    inventory = retirement('--inventory', finished, storage, head=restored)
+    final = ('--before', finished, storage, hashlib.sha256(inventory).hexdigest())
+    retirement(*final, head=restored, success=False)
+    retirement(*final, *proof, head=restored, success=False)
+    authority = dict(version=1, source=str(finished), branch='finished', head=restored,
+                     retire_unmerged=True, inventory_sha256=final[-1], test_sha256=proof[-1])
+    approval = ('--authority', *pinned('authority.json', authority))
+    eligible = retirement(*final, *proof, *approval, head=restored)
+    assert json.loads(eligible)['eligible'] == str(finished)
+    # Both branch listings see the same movement after the final registration check.
+    silent.write_text('#!/bin/sh\ncase "$*" in *show-ref*|*for-each-ref*) "$REAL_GIT" "$@" | '
+                      f'sed "s|^{restored} refs/heads/finished$|{tip} refs/heads/finished|"; exit;; '
+                      'esac\nexec "$REAL_GIT" "$@"\n')
+    silent.chmod(0o755)
+    retirement(*final, *proof, *approval, head=restored, success=False)
+    silent.unlink()
+    for field, invalid in [('retire_unmerged', 1), ('retire_unmerged', False), ('source', str(task)),
+                           ('branch', 'feature'), ('head', damage), ('inventory_sha256', '0' * 64),
+                           ('test_sha256', '0' * 64)]:
+        wrong = pinned('wrong.json', {**authority, field: invalid})
+        retirement(*final, *proof, '--authority', *wrong, head=restored, success=False)
+    retirement(*final, *approval, head=restored, success=False)
+    retirement(*final, *proof, *approval[:-1], '0' * 64, head=restored, success=False)
+
+    # An exception covers only ancestry. Preservation, activity and branch checks still apply.
+    git(repo, 'worktree', 'lock', finished)
+    retirement(*final, *proof, *approval, head=restored, success=False)
+    git(repo, 'worktree', 'unlock', finished)
+    drawing = finished / 'plan.BOX'
+    drawing.write_text('preserve')
+    retirement(*final, *proof, *approval, head=restored, success=False)
+    drawing.rename(storage / drawing.name)
+    retirement(*final, *proof, *approval, head=restored, success=False)
+    (storage / drawing.name).rename(root / drawing.name)
+    assert retirement(*final, *proof, *approval, head=restored) == eligible
+    git(repo, '-c', 'core.fsmonitor=false', '-c', 'core.trustctime=true', 'worktree', 'remove', finished)
+    post_test = ('--after', finished, hashlib.sha256(eligible).hexdigest())
+    assert json.loads(retirement(*post_test))['retired'] == str(finished)
+    git(repo, 'update-ref', 'refs/heads/finished', tip, restored)
+    retirement(*post_test, success=False)
+    git(repo, 'update-ref', 'refs/heads/finished', restored, tip)
 
     monitor = tools / 'monitor'
     monitor.write_text('#!/bin/sh\ntouch "$0.called"\nprintf "token\\0/\\0"\n')

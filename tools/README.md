@@ -38,7 +38,7 @@ Keep the JSON report private. It identifies the primary repository, compares eac
 
 Run `python3 -B tools/test_worktree.py --real-lsof` to check the installed tool on disposable checkouts. It must detect the inspector’s own working directory and distinguish an idle checkout from one with an open file. The default public tests simulate process activity.
 
-Read `classification` together with `ancestor` and `blockers`. The primary checkout is protected. A linked checkout can be integrated, active or uncertain. Ignored files require preservation even on a merged branch. A zero exit means inspection completed, including any reported blockers. The command never fetches, selects, moves files or grants permission to remove anything. Confirm task ownership, activity and successful installed selector status separately before acting.
+Read `classification` together with `ancestor` and `blockers`. The primary checkout is protected. A linked checkout can be integrated, active, uncertain or a [completed test](#verify-a-completed-test). Ignored files require preservation even on a merged branch. A zero exit means inspection completed, including any reported blockers. The command never fetches, selects, moves files or grants permission to remove anything. Confirm task ownership, activity and successful installed selector status separately before acting.
 
 ## Verify worktree retirement
 
@@ -66,7 +66,7 @@ tools/inspect-worktrees "${candidate[@]}" --before "$task" "$saved" "$inventory_
   sha256sum "$before"
 ```
 
-This reconstructs the inventory from the entire destination and compares its digest. Any missing, extra or changed file blocks eligibility. The final inspection requires a clean, idle, integrated linked checkout with no ignored files. The result names the eligible path and records every local branch tip, the remaining registrations and expected selection. Recheck immediately before the separately authorised, non-forced operation. Keep the tree on any failure, delay or change.
+This reconstructs the inventory from the entire destination and compares its digest. Any missing, extra or changed file blocks eligibility. The final inspection requires a clean, idle linked checkout with no ignored files. Its tip must be integrated unless the owner explicitly approves the [completed test exception](#verify-a-completed-test). The result names the eligible path and records every local branch tip, the remaining registrations and expected selection. Recheck immediately before the separately authorised, non-forced operation. Keep the tree on any failure, delay or change.
 
 For step 6, omit only the removed checkout from the expectations. Use the original before SHA-256.
 
@@ -75,6 +75,39 @@ tools/inspect-worktrees "${trees[@]}" --after "$task" "$before_sha"
 ```
 
 Require exit zero and the exact retired path. This checks absence of the directory and registration and compares the surviving state with the pinned result. Investigate any difference before proceeding. A snapshot cannot rule out concurrent activity after inspection.
+
+## Verify a completed test
+
+Keep unmerged work unless the test was deliberately closed without merging. After ordinary inspection, compare the original test plan and owner decisions with the complete PR history, closure and results. For example, PR #17 tested a failing manifest check and its passing control. Neither commit was intended for integration.
+
+Use a private JSON file with exactly these fields. Record the approved history independently of the checkout being inspected. Check the PR belongs to this repository and branch, then use its original base and final head. Verify every commit against the authorised test. Keep the original SHA-256 of the reviewed file separately. Never reconstruct missing evidence from the current branch.
+
+| Field | Required value |
+| --- | --- |
+| `version`, `repository`, `branch` | Integer 1, exact origin URL and branch name |
+| `purpose`, `pr` | Original test purpose in words and positive integer PR number |
+| `state`, `merged`, `deliberate` | `"CLOSED"`, `false`, `true` after verifying deliberate closure without merging |
+| `baseline`, `head`, `authorised` | Full baseline and final commit IDs and an ordered array of every approved commit after the baseline through the head |
+
+Use the [same checkout expectations](#verify-worktree-retirement) for all registrations. The inspector reads local evidence only. It cannot authenticate the owner or query GitHub. Reconfirm both sources before acting.
+
+```sh
+test_args=(--test "$task" "$test_record" "$test_sha")
+tools/inspect-worktrees "${candidate[@]}" "${test_args[@]}"
+```
+
+The inspector checks every parent back to a baseline on main and compares the original and final Git trees, including file modes. It rejects skipped, additional or merge commits. A clean, idle test reports `completed test` with its evidence under `test`. The branch remains unmerged. Other blockers keep the checkout active. Preserve ignored files and complete the selector checks as usual.
+
+For step 5 only, obtain explicit approval to retire this exact unmerged checkout. Record it separately in a second private JSON file. Use exactly `version` (integer 1), `source` (absolute checkout path), `branch`, `head`, `retire_unmerged` (Boolean true), `inventory_sha256` and `test_sha256`. The two original digests bind approval to this checkout's inventory and reviewed test. Keep the approval digest separately. Without this decision, keep the checkout.
+
+```sh
+tools/inspect-worktrees "${candidate[@]}" "${test_args[@]}" \
+  --authority "$approval" "$approval_sha" \
+  --before "$task" "$saved" "$inventory_sha" > "$before" &&
+  sha256sum "$before"
+```
+
+Continue with [step 6](../.agents/skills/navvie-worktree/SKILL.md#retire-a-task-worktree) only while all checks and approvals remain valid. Run the ordinary `--after` check. The unmerged branch must still point to the same commit. Branch deletion requires separate authority.
 
 ## Assess a blocked review
 
