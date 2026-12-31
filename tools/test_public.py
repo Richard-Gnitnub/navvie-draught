@@ -430,17 +430,18 @@ with tempfile.TemporaryDirectory() as tmp:
         git.write_text('''#!/bin/sh
 set -eu
 case "$*" in
-    *"ls-files "*)
+    *"ls-files -v "*)
         case "$FAULT" in
             truncated) printf '%s' 'H 100644 unfinished'; exit 0 ;;
             empty) exit 0 ;;
+            prefix) "$REAL_GIT" "$@" | head -z -n 1; exit 0 ;;
         esac ;;
     *"status "*) if [ "$FAULT" = warning ]; then echo "unreadable directory" >&2; fi ;;
 esac
 exec "$REAL_GIT" "$@"
 ''')
         git.chmod(0o700)
-        for fault in ('truncated', 'empty', 'warning'):
+        for fault in ('truncated', 'empty', 'warning', 'prefix'):
             reject(fault + ' Git scan', 'BLOCKED prerequisites', L=tmp,
                    log_line='Evidence unavailable: incomplete Git output', FAULT=fault,
                    PATH=broken + os.pathsep + env['PATH'], REAL_GIT=shutil.which('git'))
@@ -450,6 +451,20 @@ exec "$REAL_GIT" "$@"
     reject('untracked symlink', 'BLOCKED prerequisites', L=tmp,
            log_line='Evidence unavailable: unsupported source edit')
     link.unlink()
+
+    def fixture_git(*args):
+        return subprocess.check_output(['git', *args], cwd=repo, env=env, text=True).strip()
+
+    original_tree = fixture_git('rev-parse', 'HEAD^{tree}')
+    substitute = fixture_git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                             'commit-tree', 'HEAD:tools', '-m', 'Substitute tree')
+    fixture_git('replace', 'HEAD', substitute)
+    assert fixture_git('rev-parse', 'HEAD^{tree}') != original_tree
+    blocked, evidence, status = run_check('tools/check', L=tmp)
+    assert blocked.returncode and status[-1] == 'BLOCKED prerequisites'
+    assert json.loads((evidence / 'record.json').read_text())['source']['tree'] == original_tree
+    fixture_git('replace', '-d', 'HEAD')
+    print('PASS recorded original tree despite local replacement')
 
     guide = repo / '.agents/skills/navvie-worktree/SKILL.md'
     original = guide.read_bytes()
