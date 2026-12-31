@@ -177,7 +177,39 @@ with tempfile.TemporaryDirectory() as tmp:
                        'exec "$REAL_GIT" "$@"\n')
     ancestry = inspect(success=False)
     assert ancestry['ancestor'] is None and ancestry['classification'] == 'uncertain'
+
+    inspection_env['TASK'] = str(task)
+
+    def check_short_listing(match, tracked):
+        # Simulate a successful Git command that stops at a complete NUL record.
+        wrapper.write_text(f'#!/bin/sh\ncase "$*" in *"$TASK"*{match}*) '
+                           '"$REAL_GIT" "$@" | head -z -n -1; exit;; esac\nexec "$REAL_GIT" "$@"\n')
+        short = inspect(success=False)
+        assert short['incomplete'] and short['classification'] == 'uncertain'
+        assert 'incomplete Git output' in short['blockers']
+        assert short['tracked'] == tracked and short['flagged'] is None
+
+    last = 'src/sketchboard.lpr'
+    git(task, 'update-index', '--assume-unchanged', last)
+    (task / last).write_text('unseen!!')
+    check_short_listing('ls-files*-v', 0)
+    check_short_listing('ls-files*--stage*-z', 0)
+    check_short_listing('ls-files', 0)
+    check_short_listing('ls-*', 0)
+    git(task, 'update-index', '--no-assume-unchanged', last)
+    git(task, 'restore', last)
+
+    added = 'staged\tfile\n'
+    (task / added).write_text('new')
+    git(task, 'add', added)
+    git(task, 'rm', last)
+    check_short_listing('ls-files', 2)
+    check_short_listing('ls-tree', 2)
     wrapper.unlink()
+    staged = inspect()
+    assert staged['tracked'] == 2 and staged['classification'] == 'active'
+    assert staged['mismatched'] == staged['flagged'] == 0
+    git(task, 'restore', '--staged', '--worktree', added, last)
 
     git(task, 'update-index', '--skip-worktree', 'src/sbmodel.pas')
     assert inspect(success=False)['flagged'] == 1
@@ -208,7 +240,6 @@ with tempfile.TemporaryDirectory() as tmp:
         assert uncertain['classification'] == 'uncertain' and 'unknown activity' in uncertain['blockers']
 
     # Have the activity probe perform a concurrent real branch rename during inspection.
-    inspection_env['TASK'] = str(task)
     lsof.write_text(idle + 'if [ "$3" = "$TASK" ]; then\n'
                     '  "$REAL_GIT" -C "$TASK" branch -m renamed\nfi\n')
     raced = inspect(success=False, concurrent_rename=True)

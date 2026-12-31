@@ -64,15 +64,28 @@ def inventory(path):
             require(entry.resolve(strict=True) == entry and stat.S_ISREG(entry.stat().st_mode),
                     'unknown ignored entry')
             size += entry.stat().st_size
-    unstaged = {item[3:] for item in records if item[1:2] in (b'M', b'T', b'D')}
     counts = dict(tracked=len(records) - untracked - ignored, untracked=untracked,
                   ignored=ignored, ignored_bytes=size)
-    return counts, unstaged
+    return counts, records
 
 
-def check_index(path):
+def check_index(path, records):
     entries = nul_records(git(path, 'ls-files', '-v', '-z', '--stage'))
     require(entries, 'empty index')
+    index = nul_records(git(path, 'ls-files', '--stage', '-z'))
+    require([entry[2:] for entry in entries] == index, 'incomplete Git output')
+    # All ls-* scans can stop at the same complete record.
+    expected = set(nul_records(git(path, 'ls-tree', '-r', '--name-only', '-z', 'HEAD')))
+    empty = value(path, 'hash-object', '-t', 'tree', '--no-filters', os.devnull)
+    paths = git(path, 'diff-tree', '-r', '--no-renames', '--name-only', '-z', empty, 'HEAD')
+    require(expected == set(nul_records(paths)), 'incomplete Git output')
+    for item in records:
+        if item[:1] == b'A' or item[:2] == b' A':
+            expected.add(item[3:])
+        elif item[:1] == b'D':
+            require(item[3:] in expected, 'incomplete Git output')
+            expected.remove(item[3:])
+    require(expected == {entry.partition(b'\t')[2] for entry in entries}, 'incomplete Git output')
     flagged = 0
     mismatched = set()
     for entry in entries:
@@ -136,7 +149,7 @@ def inspect(path, branch, head, flags, common, target, expected, selected):
                                   capture_output=True)
         require(ancestry.returncode in (0, 1) and not ancestry.stderr, 'unknown ancestry')
         row['ancestor'] = ancestry.returncode == 0
-        counts, unstaged = inventory(path)
+        counts, records = inventory(path)
         row.update(counts)
         if not row['ancestor']:
             blockers.append('unmerged commits')
@@ -144,7 +157,7 @@ def inspect(path, branch, head, flags, common, target, expected, selected):
             blockers.append('local changes')
         if row['ignored']:
             blockers.append('preserve ignored files')
-        row['flagged'], mismatches = check_index(path)
+        row['flagged'], mismatches = check_index(path, records)
         row['mismatched'] = len(mismatches)
         if row['mismatched']:
             blockers.append('indexed contents or mode changed')
@@ -161,6 +174,7 @@ def inspect(path, branch, head, flags, common, target, expected, selected):
         if row['selected']:
             blockers.append('PyCharm selection')
         require(not row['flagged'], 'unsafe index flags')
+        unstaged = {item[3:] for item in records if item[1:2] in (b'M', b'T', b'D')}
         require(mismatches <= unstaged, 'hidden edits')
         require(expected == (branch, head), 'unexpected identity')
         if not primary:
