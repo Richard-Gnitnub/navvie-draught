@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Exercise the installed selector against disposable repositories."""
+import argparse
 import hashlib
 import json
 import os
@@ -8,6 +9,10 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--real-lsof', action='store_true', help='also check activity with the installed lsof')
+args = parser.parse_args()
 
 # Keep inherited repository overrides out of the disposable repositories.
 for key in list(os.environ):
@@ -74,15 +79,17 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # Synthetic process activity keeps the public checks independent of host processes.
     lsof = tools / 'lsof'
-    lsof.write_text('#!/bin/sh\nexit 1\n')
+    idle = '#!/bin/sh\nif [ "$3" = "$PWD" ]; then echo "p$PPID"; fi\n'
+    lsof.write_text(idle)
     lsof.chmod(0o755)
     inspection_env = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ['PATH'])
 
-    def inspect(*, success=True, expected=tip, concurrent_rename=False):
+    def inspect(*, success=True, expected=tip, concurrent_rename=False, real=False):
         before = snapshot()
         command = ['python3', '-B', SOURCE / 'inspect-worktrees', '--main', tip,
                    '--expect', task, 'feature', expected]
-        result = subprocess.run(command, cwd=repo, env=inspection_env, text=True, capture_output=True)
+        result = subprocess.run(command, cwd=repo, env=None if real else inspection_env,
+                                text=True, capture_output=True)
         if not concurrent_rename:
             assert snapshot() == before, 'Inspection modified the repository or selector'
         assert (result.returncode == 0) == success, (result.stdout, result.stderr)
@@ -91,7 +98,21 @@ with tempfile.TemporaryDirectory() as tmp:
         primary, linked = report['worktrees']
         assert primary['classification'] == 'primary' and primary['path'] == str(repo)
         assert linked['path'] == str(task)
+        if real:
+            assert primary['activity'] is True, 'The inspector runs inside the primary checkout'
         return linked
+
+    if args.real_lsof:
+        assert inspect(real=True)['activity'] is False
+        with (task / 'src/sbmodel.pas').open('rb'):
+            held = inspect(real=True)
+            assert held['activity'] is True and held['classification'] == 'active'
+        assert inspect(real=True)['activity'] is False
+
+    # A silent probe cannot account for the caller's working directory.
+    lsof.write_text('#!/bin/sh\nexit 0\n')
+    inspect(success=False)
+    lsof.write_text(idle)
 
     clean = inspect()
     assert clean['owner'] == task.owner() and clean['head'] == tip and clean['branch'] == 'feature'
@@ -130,10 +151,10 @@ with tempfile.TemporaryDirectory() as tmp:
     assert locked['locked'] and 'locked' in locked['blockers'] and locked['classification'] == 'active'
     git(repo, 'worktree', 'unlock', task)
 
-    lsof.write_text('#!/bin/sh\necho "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME"\n')
+    lsof.write_text(idle + 'echo "p$$"\n')
     opened = inspect()
     assert opened['activity'] and 'open files' in opened['blockers'] and opened['classification'] == 'active'
-    lsof.write_text('#!/bin/sh\nexit 1\n')
+    lsof.write_text(idle)
 
     run('select', task)
     selected = inspect()
@@ -179,20 +200,22 @@ with tempfile.TemporaryDirectory() as tmp:
     edited.unlink()
     git(task, 'restore', 'src/sbmodel.pas')
 
-    lsof.write_text('#!/bin/sh\necho "warning" >&2\nexit 1\n')
-    uncertain = inspect(success=False)
-    assert uncertain['activity'] is None and uncertain['tracked'] == 0 and not uncertain['selected']
-    lsof.write_text('#!/bin/sh\nexit 1\n')
+    for fault in ('exit 1', 'echo p123; exit 1', 'echo warning >&2', 'echo warning >&2; exit 1',
+                  'printf p123', 'echo invalid', 'echo p123; echo invalid'):
+        lsof.write_text(f'#!/bin/sh\n{fault}\n')
+        uncertain = inspect(success=False)
+        assert uncertain['activity'] is None and uncertain['tracked'] == 0 and not uncertain['selected']
+        assert uncertain['classification'] == 'uncertain' and 'unknown activity' in uncertain['blockers']
 
     # Have the activity probe perform a concurrent real branch rename during inspection.
     inspection_env['TASK'] = str(task)
-    lsof.write_text('#!/bin/sh\nif [ "$3" = "$TASK" ]; then\n'
-                    '  "$REAL_GIT" -C "$TASK" branch -m renamed\nfi\nexit 1\n')
+    lsof.write_text(idle + 'if [ "$3" = "$TASK" ]; then\n'
+                    '  "$REAL_GIT" -C "$TASK" branch -m renamed\nfi\n')
     raced = inspect(success=False, concurrent_rename=True)
     assert raced['classification'] == 'uncertain' and 'registration changed' in raced['blockers']
     assert subprocess.check_output(['git', '-C', task, 'branch', '--show-current']) == b'renamed\n'
     git(task, 'branch', '-m', 'feature')
-    lsof.write_text('#!/bin/sh\nexit 1\n')
+    lsof.write_text(idle)
 
     state = tools / 'selected.json'
     saved_state = state.read_bytes()

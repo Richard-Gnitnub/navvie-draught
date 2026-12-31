@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
@@ -147,14 +148,15 @@ def inspect(path, branch, head, flags, common, target, expected, selected):
         row['mismatched'] = len(mismatches)
         if row['mismatched']:
             blockers.append('indexed contents or mode changed')
-        files = subprocess.run(['lsof', '-nP', '+D', path, '+D', gitdir], capture_output=True)
-        if files.returncode == 1 and not files.stdout and not files.stderr:
-            row['activity'] = False
-        elif files.returncode == 0 and files.stdout and not files.stderr:
-            row['activity'] = True
+        # With -Q an unmatched file is normal, even when other files are open.
+        files = subprocess.run(['lsof', '-nP', '+D', path, '+D', gitdir, '-Q', '-Fp'], capture_output=True)
+        require(files.returncode == 0 and not files.stderr and
+                re.fullmatch(rb'(?:p[0-9]+\n)*', files.stdout), 'unknown activity')
+        if Path.cwd().is_relative_to(path):
+            require(f'p{os.getpid()}\n'.encode() in files.stdout, 'unknown activity')
+        row['activity'] = bool(files.stdout)
+        if row['activity']:
             blockers.append('open files')
-        else:
-            raise ValueError('unknown activity')
         require(selected, 'unknown PyCharm selection')
         if row['selected']:
             blockers.append('PyCharm selection')
