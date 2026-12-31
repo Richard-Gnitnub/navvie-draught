@@ -16,6 +16,7 @@ type
     procedure CheckDrawing;
     procedure CheckTransforms;
     procedure CheckSnap;
+    procedure CheckPageEdgeSnap;
     procedure CheckGuideView;
     procedure CheckHits;
     procedure CheckLayers;
@@ -156,6 +157,43 @@ begin
     Rev := Revision;
     Drag(120,130,124,130);
     Assert((Revision=Rev) and not Modified and (RedoStack.Count=1),'Stationary snap changed history');
+  end;
+end;
+
+procedure TTestCanvas.CheckPageEdgeSnap;
+var VisibleGrid: Boolean;
+  procedure DrawToEdge(W,H,X,Y: Integer; Right,Bottom: Double);
+  var Paper: TJSONObject; I: Integer; Seen: Boolean;
+  begin
+    Replace(NewDrawing(W,H));
+    Paper := PaperSettings(Doc);
+    Paper.Floats['spacing'] := 5.4;
+    Paper.Booleans['snap'] := True;
+    Paper.Booleans['guides'] := VisibleGrid;
+    Doc.Objects['paper'] := Paper;
+    Paint;
+    // Sample the dotted edge against the surround, 30 pixels from the canvas boundary.
+    Seen := False;
+    // An extra guide at 210.6 mm would paint row 451 or column 476.
+    for I:=200 to 211 do
+      if W>H then begin
+        Seen := Seen or (Canvas.Pixels[Width-30,I]<>Canvas.Pixels[Width-29,I]);
+        Assert(Canvas.Pixels[I,451]=Canvas.Pixels[I,452],'Guide below page');
+      end else begin
+        Seen := Seen or (Canvas.Pixels[I,Height-30]<>Canvas.Pixels[I,Height-29]);
+        Assert(Canvas.Pixels[476,I]=Canvas.Pixels[477,I],'Guide beyond right edge');
+      end;
+    Assert(Seen=VisibleGrid,'Edge guide visibility');
+    Choose(stLine);
+    Drag(220,90,X,Y);
+    Near(SelectionBounds.Right,Right);
+    Near(SelectionBounds.Bottom,Bottom);
+  end;
+begin
+  // A4 fits exactly 55 intervals along its long side. The 39th short-side guide lies off paper.
+  for VisibleGrid:=False to True do begin
+    DrawToEdge(297,210,622,448,297,205.2);
+    DrawToEdge(210,297,474,449,205.2,297);
   end;
 end;
 
@@ -444,6 +482,7 @@ begin
     Board.CheckDrawing;
     Board.CheckTransforms;
     Board.CheckSnap;
+    Board.CheckPageEdgeSnap;
     Board.CheckGuideView;
     Board.CheckHits;
     Board.CheckLayers;

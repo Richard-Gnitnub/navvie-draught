@@ -394,7 +394,9 @@ const
   Index = '<Document><DefaultPageWidth>260</DefaultPageWidth>'+
     '<DefaultPageHeight>180</DefaultPageHeight></Document>';
   Narrow = '<Page Index="1"><PageWidth>297</PageWidth><PageHeight>210</PageHeight>'+
-    '<PageColor>$00E0C0A0</PageColor></Page>';
+    '<PageColor>$00E0C0A0</PageColor><MarginLeft>3</MarginLeft><MarginTop>4</MarginTop>'+
+    '<MarginRight>6</MarginRight><MarginBottom>7</MarginBottom><GridSize>15</GridSize>'+
+    '<SnapToGrid>True</SnapToGrid><ShowMargins>True</ShowMargins></Page>';
   Wide = '<Page Index="1"><PageWidth>1010</PageWidth><PageHeight>300</PageHeight>'+
     '<Item><PageWidth>10</PageWidth></Item></Page>';
 var Original: string; Rejected: Boolean; Rev: QWord;
@@ -459,6 +461,11 @@ begin
   end;
   Assert(Pos('page only',Window.Caption)>0,'Scope of SK9 import not shown');
   Assert((Field('PageWidth').Text='297') and (Field('PageHeight').Text='210'));
+  Assert((Field('MarginLeft').Text='3') and (Field('MarginTop').Text='4') and
+    (Field('MarginRight').Text='6') and (Field('MarginBottom').Text='7'),'SK9 margins');
+  Assert(Field('GuideSpacing').Text='15','SK9 guide spacing');
+  Assert((Control(Window,'Snap to guides') as TCheckBox).Checked);
+  Assert((Control(Window,'Show guides') as TCheckBox).Checked);
   MakeSheet(Wide);
   Window.LoadFile(Path);
   Unchanged;
@@ -468,6 +475,9 @@ begin
     Assert(Objects['paper'].Strings['colour']='#ffffff');
   end;
   Assert((Field('PageWidth').Text='1010') and (Field('PageHeight').Text='300'));
+  Assert((Field('MarginLeft').Text='5') and (Field('GuideSpacing').Text='20'));
+  Assert(not (Control(Window,'Snap to guides') as TCheckBox).Checked);
+  Assert(not (Control(Window,'Show guides') as TCheckBox).Checked);
   Button('New').Click;
   Assert(not Window.Editor.Doc.Nulls['track']);
   Window.LoadFile(Path);
@@ -483,9 +493,12 @@ begin
   Refuse('<Page Index="1"><IsDefaultPage>maybe</IsDefaultPage>'+
     '<PageWidth>200</PageWidth><PageHeight>140</PageHeight></Page>');
   MakeSheet('<Page Index="1"><IsDefaultPage>True</IsDefaultPage>'+
+    '<SnapToGrid>True</SnapToGrid><ShowMargins>False</ShowMargins>'+
     '<PageWidth>400</PageWidth><PageHeight>200</PageHeight></Page>');
   Window.LoadFile(Path);
   Assert((Field('PageWidth').Text='260') and (Field('PageHeight').Text='180'));
+  Assert((Control(Window,'Snap to guides') as TCheckBox).Checked,'SK9 snap with guides hidden');
+  Assert(not (Control(Window,'Show guides') as TCheckBox).Checked,'SK9 guides hidden');
   Button('Done').Click;
 end;
 

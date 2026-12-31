@@ -104,7 +104,8 @@ const
     'Click corners. Double-click or press Enter to finish. Esc cancels.',
     'Click on the page to add lettering.');
   OpNames: array[TOperation] of string = ('Duplicate','Delete','Bring front','Send back','Group','Ungroup');
-  Sizes: array[0..5,0..1] of Double = ((260,180),(210,148),(297,210),(420,297),(594,420),(279.4,215.9));
+  Sizes: array[0..5,0..1] of Double = ((UsualPageWidth,UsualPageHeight),
+    (210,148),(297,210),(420,297),(594,420),(279.4,215.9));
   acNew=1; acOpen=2; acSave=3; acSaveAs=4; acUndo=5; acRedo=6; acPreview=7; acPNG=8; acPDF=9;
   acExample=10; acUpdate=11; acRotateL=12; acRotateR=13; acImage=14; acFit=15;
   acZoomIn=16; acZoomOut=17; acReframe=18; acReturn=19;

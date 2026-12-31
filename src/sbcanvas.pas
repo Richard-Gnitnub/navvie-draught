@@ -906,6 +906,13 @@ begin
   Result := XY((P.X-M.TX)/M.A,(P.Y-M.TY)/M.D);
 end;
 
+function GuideCount(Extent,Step: Double): Integer;
+begin
+  Result := Floor(Extent/Step);
+  // Decimal spacing can put an exact edge guide just below an integer quotient.
+  if SameValue((Result+1)*Step,Extent) then Inc(Result);
+end;
+
 function TSketchCanvas.Snapped(P: TPointF): TPointF;
 var Step: Double;
 begin
@@ -915,8 +922,8 @@ begin
   Result.X := Round(P.X/Step)*Step;
   Result.Y := Round(P.Y/Step)*Step;
   if InRange(P.X,0,Doc.Arrays['page'].Floats[0]) and InRange(P.Y,0,Doc.Arrays['page'].Floats[1]) then begin
-    Result.X := Min(Result.X,Floor(Doc.Arrays['page'].Floats[0]/Step)*Step);
-    Result.Y := Min(Result.Y,Floor(Doc.Arrays['page'].Floats[1]/Step)*Step);
+    Result.X := Min(Result.X,GuideCount(Doc.Arrays['page'].Floats[0],Step)*Step);
+    Result.Y := Min(Result.Y,GuideCount(Doc.Arrays['page'].Floats[1],Step)*Step);
   end;
 end;
 
@@ -936,9 +943,9 @@ begin
   Canvas.Pen.Style := psDot;
   // Keep major guides legible at low zoom. Snap still uses the exact interval.
   while Step*M.A<6 do Step := 2*Step;
-  for I:=1 to Floor(W/Step) do
+  for I:=1 to GuideCount(W,Step) do
     Canvas.Line(Pixel(M,XY(I*Step,0)),Pixel(M,XY(I*Step,H)));
-  for I:=1 to Floor(H/Step) do
+  for I:=1 to GuideCount(H,Step) do
     Canvas.Line(Pixel(M,XY(0,I*Step)),Pixel(M,XY(W,I*Step)));
   Margins := Doc.Objects['paper'].Arrays['margins'];
   Canvas.Pen.Color := Accent;
@@ -1014,7 +1021,7 @@ var
   I: Integer;
   R: TRectF;
   P,Q,Tip: TPoint;
-  Centre: TPointF;
+  Centre,EndPoint: TPointF;
 begin
   if (Width<=0) or (Height<=0) then Exit;
   M := View;
@@ -1059,7 +1066,8 @@ begin
     end;
   end;
   if FPoints.Count=0 then Exit;
-  Tip := Pixel(M,Snapped(ToPage(FLast)));
+  EndPoint := Snapped(ToPage(FLast));
+  Tip := Pixel(M,EndPoint);
   Canvas.Pen.Width := 2;
   P := Pixel(M,Pt(FPoints,0));
   case FTool of
@@ -1069,7 +1077,7 @@ begin
       Canvas.MoveTo(P.X,P.Y);
       if (FTool=stCurve) and (FPoints.Count=2) then
         for I:=1 to 32 do begin
-          Q := Pixel(M,CurveAt(Pt(FPoints,0),Pt(FPoints,1),Snapped(ToPage(FLast)),I/32));
+          Q := Pixel(M,CurveAt(Pt(FPoints,0),Pt(FPoints,1),EndPoint,I/32));
           Canvas.LineTo(Q.X,Q.Y);
         end
       else begin
@@ -1205,16 +1213,17 @@ begin
 end;
 
 procedure TSketchCanvas.MouseUp(Button: TMouseButton; Shift: TShiftState; X,Y: Integer);
-var M: TSBMatrix;
+var M: TSBMatrix; EndPoint: TPointF;
 begin
   inherited;
   FLast := Point(X,Y);
   try
     if FGesture=gsDraw then begin
       if (Abs(X-FOrigin.X)+Abs(Y-FOrigin.Y)>2) then begin
-        if Snapped(ToPage(FLast))=Pt(FPoints,0) then FPoints.Clear
+        EndPoint := Snapped(ToPage(FLast));
+        if EndPoint=Pt(FPoints,0) then FPoints.Clear
         else begin
-          FPoints.Add(Pair(Snapped(ToPage(FLast))));
+          FPoints.Add(Pair(EndPoint));
           FinishShape;
         end;
       end else FPoints.Clear;

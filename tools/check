@@ -165,6 +165,9 @@ pdfimages -list paint/willowbrook.pdf >"$run/images"
 for kind in image smask; do
     awk -v kind="$kind" '$3==kind{n++}END{exit n!=20}' "$run/images"
 done
+# Match the centre pixel of the window suite's #A0C0E0 page to its PNG expectation.
+pdftoppm -singlefile -r 72 -x 70 -y 70 -W 1 -H 1 colour.pdf >"$run/colour.ppm"
+diff -q "$run/colour.ppm" <(printf 'P6\n1 1\n255\n\xa0\xc0\xe0')
 pdftoppm -singlefile -scale-to 1130 -png paint/willowbrook.pdf paint/plan
 sha256sum paint/willowbrook.png portrait.png paint/plan.png >"$run/exports"
 diff -u "$tools/exports.txt" "$run/exports"

@@ -315,6 +315,14 @@ begin
     Assert(pad_form.FindComponent('OpenSketchboardForm') = nil);
     Assert(CanCloseSketchboard);
     messageText := '';
+
+    // The Sketchboard button can start blank even when Alt+End has nothing to show.
+    pad_form.sketchboard_buttonClick(nil);
+    board := pad_form.FindComponent('OpenSketchboardForm') as TSketchboardForm;
+    Assert(Assigned(board), 'Empty Trackpad failed to launch Sketchboard');
+    Assert((messageText = '') and board.Visible and board.Editor.Doc.Nulls['track']);
+    Assert(not board.Editor.Modified and not sbwindow.HasTrackpadArtwork);
+    board.Free;
     {$ENDIF}
     bg.bg_copied := True;
     bg.template_info.keep_dims.box_dims1.bgnd_code_077 := 1;

@@ -20,6 +20,8 @@ type
 const
   MaxDrawing = 64 * 1024 * 1024;
   MaxItems = 10000;
+  UsualPageWidth = 260;
+  UsualPageHeight = 180;
   MinPlacementScale = 1e-8;
   IdentityMatrix: TSBMatrix = (A: 1; B: 0; C: 0; D: 1; TX: 0; TY: 0);
 
@@ -32,7 +34,7 @@ procedure CheckPage(W,H: Double);
 procedure CheckPaper(Paper: TJSONObject);
 function PaperSettings(Doc: TJSONObject): TJSONObject;
 procedure CheckPlacement(X,Y,Scale: Double);
-function NewDrawing(W: Integer = 260; H: Integer = 180): TJSONObject;
+function NewDrawing(W: Integer = UsualPageWidth; H: Integer = UsualPageHeight): TJSONObject;
 procedure RefreshTrack(Doc, Track: TJSONObject);
 function LoadDrawing(const FileName: string): TJSONObject;
 function ParseDrawing(const Data: string): TJSONObject;
@@ -433,6 +435,7 @@ const Sides: array[0..3] of string = ('Left','Top','Right','Bottom');
 var
   Fields: TStringList;
   Paper: TJSONObject;
+  Margins: TJSONArray;
   Prefix,Colour: string;
   Format: TFormatSettings;
   I: Integer;
@@ -467,8 +470,9 @@ begin
       Result.Arrays['page'] := TJSONArray.Create([Measure('PageWidth',0),Measure('PageHeight',0)]);
       Paper := PaperSettings(Result);
       Result.Objects['paper'] := Paper;
-      for I:=0 to 3 do Paper.Arrays['margins'].Floats[I] := Measure('Margin'+Sides[I],5);
-      Paper.Floats['spacing'] := Measure('GridSize',20);
+      Margins := Paper.Arrays['margins'];
+      for I:=0 to High(Sides) do Margins.Floats[I] := Measure('Margin'+Sides[I],Margins.Floats[I]);
+      Paper.Floats['spacing'] := Measure('GridSize',Paper.Floats['spacing']);
       Paper.Booleans['snap'] := Flag('SnapToGrid');
       Paper.Booleans['guides'] := Flag('ShowMargins');
       Colour := Fields.Values[Prefix+'PageColor'];
