@@ -29,6 +29,14 @@ For a deferral, require a linked follow-up ticket, documented limitation, explic
 
 Always recheck formal approval, branch protection, required checks, the CodeRabbit notice, unresolved threads and merge state against the same head. These can change even when the commit is unchanged. If the head changed, reassess all evidence. Report technical readiness separately from permission to merge.
 
+## After a merge
+
+After every confirmed merge, including one performed directly by the owner, refresh each intended ticket. Compare the first-parent diff and [verification evidence](../navvie-verify/SKILL.md#report-each-check) with every acceptance criterion. A mention alone proves neither delivery nor permission to close.
+
+Use the [read-only delivery assessment](../../../tools/README.md#assess-ticket-delivery) to check coverage. Report the merge commit, tree, relevant changes, tested revisions, supporting results, evidence gaps, outstanding requirements or accepted limitations and live ticket state together. Flag verified work still open and inconsistencies on closed tickets.
+
+Leave partial, disputed or unverified work open. Close a fully verified open ticket as completed only with explicit authority for that ticket. Recheck its state after any authorised closure. Report all direct dependents, the prerequisite closed and each dependent’s remaining prerequisites. An empty list grants no implementation authority. If cleanup was requested, follow [task worktree retirement](../navvie-worktree/SKILL.md#retire-a-task-worktree).
+
 ## Practise with synthetic examples only
 
 | Fictional proposal | Decision |

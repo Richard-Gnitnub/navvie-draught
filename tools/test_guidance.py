@@ -87,7 +87,6 @@ def main():
         require(header and header[1] == name, f'Invalid skill metadata or title: {name}')
         require(cue in header[2] and header[2] not in descriptions, f'Check the description for {name}')
         require(safeguard in text[header.end():], f'Missing procedure safeguard: {name}')
-        descriptions.add(header[2])
         if name == 'navvie-publish':
             require('blocked reviews' in header[2], 'Missing blocked review route')
             review = text.partition('\n## Before requesting another review\n')[2].split('\n## ', 1)[0]
@@ -99,9 +98,21 @@ def main():
                            'the CodeRabbit notice, unresolved threads and merge state against the same head',
                            'If the head changed, reassess all evidence', 'permission to merge'):
                 require(phrase in review, f'Missing review safeguard: {phrase}')
-    result = subprocess.run(['python3', '-B', 'tools/test_review.py'], cwd=ROOT, stdout=subprocess.PIPE)
-    require(result.returncode == 0 and result.stdout == b'PASS review decisions, blockers, deferrals and head changes\n',
-            'Missing or incorrect review result')
+            procedure = CODE_OR_COMMENT.sub('', text).partition('\n## After a merge\n')[2].split('\n## ')[0]
+            controls = ('every acceptance criterion', 'explicit authority for that ticket', 'Recheck its state',
+                        'remaining prerequisites', 'no implementation authority')
+            require('post-merge ticket checks' in header[2] and all(term in procedure for term in controls),
+                    'Check post-merge delivery and closure safeguards')
+            diff = 'git --no-replace-objects diff --no-ext-diff --no-textconv --no-renames "$merge^1" "$merge" --'
+            require(diff in (ROOT / 'tools/README.md').read_text(encoding='utf-8').splitlines(),
+                    'Check the unmodified first-parent diff command')
+        descriptions.add(header[2])
+    for suite, expected in (
+            ('review', b'PASS review decisions, blockers, deferrals and head changes\n'),
+            ('delivery', b'PASS owner merge, delivery evidence, closure readback and remaining prerequisites\n')):
+        result = subprocess.run(['python3', '-B', f'tools/test_{suite}.py'], cwd=ROOT, capture_output=True)
+        require(result.returncode == 0 and not result.stderr and result.stdout == expected,
+                f'Missing or incorrect {suite} result')
     print('PASS AGENTS.md and five Navvie skills')
 
 
