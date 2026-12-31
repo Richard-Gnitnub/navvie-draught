@@ -270,12 +270,22 @@ with tempfile.TemporaryDirectory() as tmp:
     assert inspect(success=False)['selected'] is None
     state.write_bytes(saved_state)
 
-    # An unrelated root and its child can falsify ancestry by replacing the main commit.
     def commit_tree(*parents):
         return subprocess.check_output(
             ['git', '-C', task, '-c', 'user.name=Developer', '-c', 'user.email=dev@example.invalid',
              'commit-tree', 'HEAD^{tree}', *parents, '-m', 'synthetic history'], text=True).strip()
 
+    # A no-checkout bisect keeps the branch, HEAD and working files unchanged.
+    middle = commit_tree('-p', tip)
+    bad = commit_tree('-p', middle)
+    git(task, 'bisect', 'start', '--no-checkout', bad, tip)
+    bisecting = inspect()
+    assert bisecting['locked'] and 'locked' in bisecting['blockers']
+    assert bisecting['classification'] == 'active'
+    git(task, 'bisect', 'reset')
+    assert inspect() == clean
+
+    # An unrelated root and its child can falsify ancestry by replacing the main commit.
     unmerged = commit_tree()
     git(task, 'update-ref', 'refs/heads/feature', unmerged, tip)
     assert inspect(expected=unmerged)['ancestor'] is False

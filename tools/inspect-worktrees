@@ -141,7 +141,8 @@ def inspect(path, branch, head, flags, common, target, expected, selected):
                 value(path, 'rev-parse', 'HEAD') == head, 'registration mismatch')
         gitdir = Path(value(path, 'rev-parse', '--absolute-git-dir'))
         require(gitdir.resolve(strict=True) == gitdir, 'redirected git directory')
-        busy = ('MERGE_HEAD', 'rebase-apply', 'rebase-merge', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'sequencer')
+        busy = ('MERGE_HEAD', 'rebase-apply', 'rebase-merge', 'CHERRY_PICK_HEAD', 'REVERT_HEAD',
+                'sequencer', 'BISECT_START', 'BISECT_HEAD')
         row['locked'] = (any(f.startswith('locked') for f in flags) or
                          any(gitdir.glob('*.lock')) or any((gitdir / name).exists() for name in busy))
         if row['locked']:
