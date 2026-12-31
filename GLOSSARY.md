@@ -186,11 +186,11 @@ The edge of a **native platform** nearest the track. The rear edge lies across t
 **Front offset**\
 The distance from the track centre to the **platform face**, specified in prototype inches. Through a turnout, the distance from the adjacent running edge is the offset in model units less half the **gauge**.
 
-**Station**\
-A position measured along the track from a chosen starting point. Two points on opposite sides of the track can be at the same station.
+**Station along the track**\
+A position measured along the track from a chosen starting point. Points on opposite rails at the same cross-section share that position.
 
 **Local normal**\
-The direction perpendicular to the alignment at a given **station**. On diverging track the relevant stock rail supplies the direction for locating the **platform face**.
+The direction perpendicular to the alignment at a given **station along the track**. On diverging track the relevant stock rail supplies the direction for locating the **platform face**.
 
 **Platform taper**\
 A change of platform width between its two ends. The end widths are given in prototype inches, while the start and length are measured along the model track.
@@ -300,7 +300,7 @@ The view beneath the live **templates** showing **artwork** and, if chosen, the 
 The visibility setting for the **trackpad overlay**, labelled Show on Trackpad in **Open Sketchboard**. Hiding it leaves the **drawing** intact.
 
 **Background-shape list**\
-Templot’s ordering of **background shapes**, with later shapes covering earlier ones. The position of the whole list relative to the **trackpad overlay** is a separate choice from the **stacking order** inside **Sketchboard**.
+Templot’s list of **background shapes** (later shapes cover earlier ones), independent of the **stacking order** in **Sketchboard** and the list’s position relative to the **trackpad overlay**. A selected shape can temporarily appear in front without changing the saved order.
 
 ### Panels and output
 
