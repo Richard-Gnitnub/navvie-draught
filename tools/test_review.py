@@ -103,6 +103,10 @@ assert {'CHANGES_REQUESTED', 'isDraft', 'mergeStateStatus', 'required checks',
         'unresolved discussions'} <= set(assess(combined, 1)['blockers'])
 
 # A check, a notice and the formal decision are three independent observations.
+for decision in (None, '', ' ', '\u200b'):
+    report = assess(dict(approved, reviewDecision=decision), 1)
+    assert report['reviewDecision'] == decision
+    assert report['blockers'] == ['missing formal approval'], report['blockers']
 for field, value in [('check', 'FAILURE'), ('notice', 'WITHHELD'), ('blockingComments', [23])]:
     rabbit = dict(approved['codeRabbit'], **{field: value})
     assert assess(dict(approved, codeRabbit=rabbit), 1)['blockers']

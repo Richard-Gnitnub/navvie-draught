@@ -85,8 +85,9 @@ def assess(review, head):
             or len(set(expected)) != len(expected) or sorted(names) != sorted(expected)
             or any(check['state'] != 'SUCCESS' for check in checks)):
         blockers.append('required checks')
-    if review['reviewDecision'] != 'APPROVED':
-        blockers.append(review['reviewDecision'])
+    decision = review['reviewDecision']
+    if decision != 'APPROVED':
+        blockers.append(decision if has_text(decision) else 'missing formal approval')
     threads = review['threads']
     ids = [row['comment_id'] for row in threads]
     if (type(review['totalThreads']) is not int or len(threads) != review['totalThreads']
@@ -117,7 +118,7 @@ def assess(review, head):
     if notice['notice'] != 'APPROVED':
         blockers.append('CodeRabbit approval notice')
     return dict(headRefOid=head, state=review['state'], isDraft=review['isDraft'],
-                reviewDecision=review['reviewDecision'], required=review['required'],
+                reviewDecision=decision, required=review['required'],
                 codeRabbit=review['codeRabbit'], mergeable=review['mergeable'],
                 mergeStateStatus=review['mergeStateStatus'], protection=review['protection'],
                 unresolved=unresolved, blockingDiscussions=blocking,
