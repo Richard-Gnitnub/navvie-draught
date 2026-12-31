@@ -425,6 +425,9 @@ with tempfile.TemporaryDirectory() as tmp:
         assert before != after, 'Executable change on edited file invisible to capture'
         print('PASS visible edits retain executable state')
 
+    def fixture_git(*args):
+        return subprocess.check_output(['git', *args], cwd=repo, env=env, text=True).strip()
+
     with tempfile.TemporaryDirectory(dir=tmp) as broken:
         git = Path(broken) / 'git'
         git.write_text('''#!/bin/sh
@@ -437,6 +440,7 @@ case "$*" in
             prefix) if [ "$3" = -v ]; then "$REAL_GIT" "$@" | head -z -n 1; exit 0; fi ;;
             both) "$REAL_GIT" "$@" | head -z -n 1; exit 0 ;;
         esac ;;
+    *"ls-tree "*) if [ "$FAULT" = tree ]; then "$REAL_GIT" "$@" | head -z -n -1; exit 0; fi ;;
     *"status "*) if [ "$FAULT" = warning ]; then echo "unreadable directory" >&2; fi ;;
 esac
 exec "$REAL_GIT" "$@"
@@ -447,14 +451,18 @@ exec "$REAL_GIT" "$@"
                    log_line='Evidence unavailable: incomplete Git output', FAULT=fault,
                    PATH=broken + os.pathsep + env['PATH'], REAL_GIT=shutil.which('git'))
 
+        last = fixture_git('ls-tree', '-r', '--name-only', 'HEAD').splitlines()[-1]
+        fixture_git('rm', '--cached', last)
+        reject('truncated tree with staged deletion', 'BLOCKED prerequisites', L=tmp,
+               log_line='Evidence unavailable: incomplete Git output', FAULT='tree',
+               PATH=broken + os.pathsep + env['PATH'], REAL_GIT=shutil.which('git'))
+        fixture_git('restore', '--staged', '--', last)
+
     link = repo / 'linked-input'
     link.symlink_to(readme)
     reject('untracked symlink', 'BLOCKED prerequisites', L=tmp,
            log_line='Evidence unavailable: unsupported source edit')
     link.unlink()
-
-    def fixture_git(*args):
-        return subprocess.check_output(['git', *args], cwd=repo, env=env, text=True).strip()
 
     added = repo / 'staged-input'
     added.write_text('staged')
