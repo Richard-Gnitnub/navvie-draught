@@ -129,6 +129,16 @@ with tempfile.TemporaryDirectory() as tmp:
         with damaged_file(repo / path, data):
             reject(path, status)
 
+    guide = repo / '.agents/skills/navvie-worktree/SKILL.md'
+    original = guide.read_bytes()
+    with damaged_file(guide, original + b'\nSee [build instructions](#build-and-debug-both-targets).\n'):
+        output = subprocess.check_output(['python3', '-B', 'tools/test_guidance.py'], cwd=repo, env=env)
+        assert output == b'PASS AGENTS.md and five Navvie skills\n'
+        print('PASS same-document heading link')
+    with damaged_file(guide, original + b'\nSee [build instructions](#absent).\n'):
+        reject('missing same-document heading', 'FAIL safeguards',
+               log_line='Invalid heading link in .agents/skills/navvie-worktree/SKILL.md')
+
     reject('missing Lazarus source', 'BLOCKED prerequisites', L=str(repo / 'absent'))
 
     # No private archive or configuration is present in this clone.

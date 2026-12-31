@@ -39,6 +39,7 @@ def read_guide(path, tracked):
     require(links and len(links) == text.count('[') == text.count(']'), f'Invalid links in {label}')
     for link in links:
         filename, separator, anchor = link.partition('#')
+        filename = filename or path.name
         target = Path(os.path.abspath(path.parent / filename))
         require(not Path(filename).is_absolute() and target in tracked
                 and (path.parent / filename).is_file() and target.resolve() == target, f'Invalid public target in {label}')
