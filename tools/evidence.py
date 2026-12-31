@@ -46,7 +46,9 @@ def source():
     # Only the worktree column can explain a difference from the staged blob.
     unstaged = {item[3:]: item[1] for item in edits}
     entries = records('ls-files', '-v', '--stage', '-z')
-    if not entries:
+    # Cross-check coverage even when a truncated listing ends on a record boundary.
+    index = git('ls-files', '--stage', '-z')
+    if not entries or ''.join(entry[2:] + '\0' for entry in entries) != index:
         raise ValueError('incomplete Git output')
     for entry in entries:
         meta, name = entry.split('\t', 1)
@@ -66,8 +68,6 @@ def source():
                 raise ValueError('hidden worktree edit')
         if not visible and git('hash-object', '--no-filters', '--', name) != blob:
             raise ValueError('hidden worktree edit')
-    # Drop the flag prefix to keep the original ls-files --stage digest.
-    index = ''.join(entry[2:] + '\0' for entry in entries)
     return dict(root=str(Path.cwd()), branch=git('branch', '--show-current'),
                 commit=git('rev-parse', 'HEAD'), tree=git('rev-parse', 'HEAD^{tree}'),
                 git_dir=git('rev-parse', '--absolute-git-dir'), inode=Path.cwd().stat().st_ino,
