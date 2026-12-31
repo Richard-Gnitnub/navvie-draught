@@ -274,6 +274,53 @@ def check_pdf(run):
             raise ValueError(f'wrong PDF paper colour in {sample}')
 
 
+def check_toolchain(run, record, log):
+    versions = (run / 'toolchain').read_text()
+    if versions != record['toolchain']:
+        raise ValueError('incorrect toolchain record')
+    tools = ['git version', 'Python', 'Lazarus', 'Free Pascal',
+             'pdfinfo version', 'pdfimages version', 'pdftoppm version']
+    if record['mode'] == 'all':
+        tools.extend(['IDE Lazarus', 'IDE Free Pascal', 'Win64 Lazarus', 'Win64 Free Pascal'])
+    compilers = {}
+    for tool in tools:
+        prefix = tool + ' '
+        rows = [line for line in versions.splitlines() if line.startswith(prefix)]
+        if len(rows) != 1 or not re.fullmatch(r'\d+(?:\.\d+)+\S*', rows[0][len(prefix):]):
+            raise ValueError('missing or conflicting version for ' + tool)
+        logged = re.findall(rb'(?m)^' + prefix.encode() + rb'\d.*$', log)
+        if logged != [rows[0].encode()]:
+            raise ValueError('different version logged for ' + tool)
+        if tool.endswith('Free Pascal'):
+            compilers[tool] = rows[0][len(prefix):].encode().partition(b'+')[0]
+
+    # Debian adds a packaging suffix to compiler banners but not to fpc -iV.
+    def check_banners(report, allowed):
+        for version in re.findall(rb'(?m)^Free Pascal Compiler version (\S+)', report):
+            if version.partition(b'+')[0] not in allowed:
+                raise ValueError('compiler banner contradicts toolchain')
+
+    check_banners(log, compilers.values())
+    native = {compilers['Free Pascal']}
+    check_banners((run / 'callbacks').read_bytes(), native)
+    if record['mode'] != 'public':
+        check_banners((run / 'host').read_bytes(), native)
+
+
+def check_archive(run, log):
+    # The approved 564g digest in src/host/check.sh. Recovery never opens the original ZIP.
+    approved = b'751a1a07c408375765e84aa99dcbd7967df76559feb07ebad000fc6ca0c1d585'
+    host = (run / 'host').read_bytes()
+    checksum = re.compile(rb'(?m)^([0-9a-fA-F]{64})  (/.+)$')
+    archives = checksum.findall(log)
+    if len(archives) != 1 or archives[0][0] != approved or checksum.search(host):
+        raise ValueError('missing or conflicting 564g archive identity')
+    expected = [archives[0][1] + b': OK']
+    for report in (log, host):
+        if re.findall(rb'(?m)^/.+: (?:OK|FAILED.*)$', report) != expected:
+            raise ValueError('564g archive check does not match recorded identity')
+
+
 def check_run(run, record, status):
     mode = record['mode']
     if record['version'] != 2 or 'executable_edits' not in record['source']:
@@ -303,13 +350,15 @@ def check_run(run, record, status):
     for name in ('build/sketchboard', 'build/paint/willowbrook.pdf', 'build/portrait.pdf', 'build/colour.pdf'):
         if not record['outputs'][name]['bytes']:
             raise ValueError('empty output ' + name)
-    if not record['toolchain'] or record['toolchain'] != (run / 'toolchain').read_text():
-        raise ValueError('incorrect toolchain record')
+    log = (run / 'log').read_bytes()
+    check_toolchain(run, record, log)
     check_references(run, record)
     if not record['outputs'] or record['scratch'] != (run / 'scratch').read_text().removesuffix('\n'):
         raise ValueError('inconsistent scratch record')
     check_source(run, record)
     check_results(run, mode)
+    if mode != 'public':
+        check_archive(run, log)
     check_pdf(run)
     if mode == 'all':
         target = 'build/win64/sketchboard.exe'

@@ -34,7 +34,7 @@ Use a trusted checkout on Linux with the repository-local `navvie.ide` setting p
 tools/inspect-worktrees --main "$main_commit" --expect "$task" "$branch" "$task_commit"
 ```
 
-Keep the JSON report private. It identifies the primary repository, compares each exact tip to local `origin/main` and reports filesystem ownership, both status scans, index discrepancies, ignored bytes, locks, activity and recorded PyCharm selection. Use `lsof` with `-Q` and `-Fp` support and visibility of the relevant processes. Open files include working directories. Missing tools, unconfirmed identities and incomplete checks return nonzero. Treat the whole inspection as incomplete on failure.
+Keep the JSON report private. It identifies the primary repository, compares each exact tip to local `origin/main` and reports filesystem ownership, both status scans, index discrepancies, ignored bytes, locks, activity and recorded PyCharm selection. The inspector compares index listings with and without flags and checks the paths against `HEAD` adjusted for staged additions and deletions. Use `lsof` with `-Q` and `-Fp` support and visibility of the relevant processes. Open files include working directories. Missing tools, unconfirmed identities and incomplete checks return nonzero. Treat the whole inspection as incomplete on failure.
 
 Run `python3 -B tools/test_worktree.py --real-lsof` to check the installed tool on disposable checkouts. It must detect the inspector’s own working directory and distinguish an idle checkout from one with an open file. The default public tests simulate process activity.
 

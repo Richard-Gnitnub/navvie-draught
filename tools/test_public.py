@@ -190,7 +190,18 @@ def test_preserved_builds(run, outputs, tmp, tool):
     (saved / 'ide').write_text(str(old) + '\n')
     public = (saved / 'results').read_bytes()
     expected = (saved / 'results.txt').read_bytes()
-    (saved / 'host').write_bytes(expected[len(public):])
+    archive = b'/fixtures/564g archive.zip'
+    archive_hash = b'751a1a07c408375765e84aa99dcbd7967df76559feb07ebad000fc6ca0c1d585'
+    archive_line = archive_hash + b'  ' + archive + b'\n'
+    archive_ok = archive + b': OK\n'
+    common = record['toolchain']
+    private = ('IDE Lazarus 3.0\nIDE Free Pascal 3.2.2\n'
+               'Win64 Lazarus 4.2\nWin64 Free Pascal 3.2.2\n')
+    record['toolchain'] = common + private
+    (saved / 'toolchain').write_text(record['toolchain'])
+    build_log = (saved / 'log').read_bytes().replace(common.encode(), record['toolchain'].encode(), 1)
+    (saved / 'log').write_bytes(build_log + archive_line + archive_ok)
+    (saved / 'host').write_bytes(archive_ok + expected[len(public):])
     (saved / 'results').write_bytes(expected)
     status = (saved / 'status').read_text().splitlines()[2:-2]
     status.extend(['Running 564g', 'Running exports', 'Running applications', 'Running Win64', 'PASS all'])
@@ -259,6 +270,49 @@ def test_preserved_builds(run, outputs, tmp, tool):
         assert not accepts(pin)
     assert all(path.read_bytes() == data for path, data in receipts.items())
     print('PASS preserved binary mapping and unchanged receipts')
+    with damaged_file(saved / 'log', build_log + archive_ok):
+        assert not accepts(seal()), 'Missing 564g archive identity accepted'
+    assert accepts(seal()), 'Restored 564g evidence rejected'
+    for invalid in (archive_line.replace(archive_hash, b'0' * 64) + archive_ok,
+                    archive_line * 2 + archive_ok, archive_line, archive_line + b'/other.zip: OK\n'):
+        with damaged_file(saved / 'log', build_log + invalid):
+            assert not accepts(seal()), 'Conflicting 564g archive evidence accepted'
+    with damaged_file(saved / 'host', b'/other.zip: OK\n' + expected[len(public):]):
+        assert not accepts(seal()), 'Different 564g archive checked'
+    for report in ('host', 'log'):
+        path = saved / report
+        for conflict in (archive + b': FAILED\n', b'0' * 64 + b'  ' + archive + b'\n'):
+            with damaged_file(path, path.read_bytes() + conflict):
+                assert not accepts(seal()), 'Contradictory archive report accepted'
+    print('PASS rejected missing or conflicting 564g archive evidence')
+    versions = record['toolchain']
+
+    def reject_versions(changed):
+        record['toolchain'] = changed
+        original = (saved / 'log').read_bytes()
+        log = original.replace(versions.encode(), changed.encode())
+        assert log != original, 'Toolchain mutation missed the log'
+        with damaged_file(saved / 'toolchain', changed.encode()), damaged_file(saved / 'log', log):
+            assert not accepts(seal()), 'Incomplete or contradictory toolchain accepted'
+        record['toolchain'] = versions
+
+    compiler = next(line for line in versions.splitlines(True) if line.startswith('Free Pascal '))
+    reject_versions(common)
+    for line in private.splitlines(True):
+        reject_versions(versions.replace(line, ''))
+    reject_versions(versions + 'Win64 Free Pascal 0.1\n')
+    reject_versions(versions.replace(compiler, '', 1))
+    reject_versions(versions.replace(compiler, 'Free Pascal unknown\n', 1))
+    reject_versions(versions + 'Free Pascal 0.1\n')
+    wrong_log = build_log.replace(compiler.encode(), b'Free Pascal 0.1\n', 1)
+    with damaged_file(saved / 'log', wrong_log + archive_line + archive_ok):
+        assert not accepts(seal()), 'Different compiler in log accepted'
+    for report in ('log', 'callbacks', 'host'):
+        path = saved / report
+        with damaged_file(path, path.read_bytes() + b'Free Pascal Compiler version 0.1 for x86_64\n'):
+            assert not accepts(seal()), 'Contradictory compiler banner accepted'
+    assert accepts(seal()), 'Restored toolchain rejected'
+    print('PASS rejected missing or conflicting tool versions')
     with damaged_file(saved / 'status', b'NOT RUN host archive and patch\n' + (saved / 'status').read_bytes()):
         assert not accepts(seal()), 'Contradictory skipped checks accepted'
     with damaged_file(saved / 'results', public):
