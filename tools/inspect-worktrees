@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Read-only inventory of registered checkouts. Never grants retirement authority."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,10 @@ import re
 import stat
 import subprocess
 import sys
+
+# Import the evidence reader without creating a cache in the trusted checkout.
+sys.dont_write_bytecode = True
+from evidence import inventory as file_inventory
 
 for key in list(os.environ):
     if key.startswith('GIT_'):
@@ -190,10 +195,123 @@ def inspect(path, branch, head, flags, common, target, expected, selected):
     return row
 
 
+def check_targets(selected, retiring):
+    require(not selected.is_relative_to(retiring), 'retiring selection')
+    ide = Path(value('.', 'config', '--local', '--get', 'navvie.ide'))
+    units = ['sbmodel.pas', 'sbassets.pas', 'sbpaint.pas', 'sbcanvas.pas', 'sbwindow.pas']
+    for target, extra in [('Sketchboard', ['sketchboard.lpr', 'examples']),
+                          ('Templot5', ['host/open_sketchboard.inc'])]:
+        for name in units + extra:
+            source = selected / 'src' / name
+            link = ide / target / source.name
+            require(link.readlink() == ide / 'active/src' / name and
+                    link.resolve(strict=True) == source, 'stale PyCharm target')
+
+
+def encoded(record):
+    return (json.dumps(record, sort_keys=True) + '\n').encode('ascii')
+
+
+def local_files(source):
+    tracked = git(source, 'ls-tree', '-r', '--name-only', '-z', 'HEAD')
+    return file_inventory(source, set(map(os.fsdecode, nul_records(tracked))) | {'.git'})
+
+
+def checkout_identity(root):
+    return dict(source=str(root), branch=value(root, 'branch', '--show-current'),
+                git_dir=value(root, 'rev-parse', '--absolute-git-dir'), inode=root.stat().st_ino)
+
+
+def preservation(row, destination, capture, selection):
+    source = Path(row['path'])
+    folder = source if capture else destination
+    if capture:
+        require(not destination.exists() or not any(destination.iterdir()), 'destination already in use')
+        files = local_files(source)
+        ignored = git(source, 'ls-files', '--others', '--ignored', '--exclude-standard', '-z')
+        require(set(files) == set(map(os.fsdecode, nul_records(ignored))) and
+                len(files) == row['ignored'], 'incomplete ignored inventory')
+    else:
+        files = file_inventory(destination)
+    for name, item in files.items():
+        info = (folder / name).stat()
+        item.update(mode=stat.S_IMODE(info.st_mode), uid=info.st_uid, gid=info.st_gid,
+                    mtime_ns=info.st_mtime_ns)
+    return dict(checkout_identity(source), version=1, destination=str(destination),
+                selection=selection, head=row['head'], count=len(files),
+                bytes=sum(item['bytes'] for item in files.values()), files=files)
+
+
+def retained(path, selected, records):
+    if selected == records[0][0]:
+        git(selected, 'diff-index', '--quiet', '--cached', 'HEAD', '--')
+        counts, status = inventory(selected)
+        require(not counts['tracked'] and not counts['untracked'] and
+                not git(selected, 'ls-files', '--others', '--exclude-standard', '-z') and
+                check_index(selected, status) == (0, set()), 'selected main changed')
+    check_targets(selected, Path(path))
+    remaining = [dict(checkout_identity(root), head=head, flags=flags)
+                 for root, branch, head, flags in records if str(root) != path]
+    heads = git('.', 'show-ref', '--heads')
+    require(heads.endswith(b'\n') and
+            heads == git('.', 'for-each-ref', '--format=%(objectname) %(refname)', 'refs/heads/'),
+            'incomplete branch listing')
+    return encoded(dict(version=1, eligible=path, selection=checkout_identity(selected),
+                        worktrees=remaining, branches=os.fsdecode(heads[:-1]).split('\n')))
+
+
+def retirement(args, rows, records, selected, common):
+    if args.after:
+        path, pin = args.after
+        require(all(row['path'] != path for row in rows), 'checkout still registered')
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            pass
+        else:
+            raise ValueError('checkout still present')
+        require(hashlib.sha256(retained(path, selected, records)).hexdigest() == pin,
+                'retained state changed')
+        return encoded(dict(retired=path))
+
+    path, destination, *pin = args.inventory or args.before
+    dest = Path(destination)
+    require(dest.resolve() == dest and all(not dest.is_relative_to(root) and
+            not root.is_relative_to(dest) for root, *_ in records), 'unsafe destination')
+    row, = [row for row in rows[1:] if row['path'] == path]
+    # Only a selected retiring tree needs a separately authorised switch to main.
+    selection = checkout_identity(common.parent if row['selected'] else selected)
+    data = encoded(preservation(row, dest, bool(args.inventory), selection))
+    if args.inventory:
+        return data
+    require(hashlib.sha256(data).hexdigest() == pin[0], 'preservation mismatch')
+    require(row['classification'] == 'integrated', 'checkout still active')
+    git(path, 'diff-index', '--quiet', '--cached', 'HEAD', '--')
+    require(not local_files(Path(path)), 'unaccounted local files')
+    # Hashing a preserved build can take minutes. Repeat the retirement checks last.
+    target = args.main
+    registration, = [entry for entry in records if str(entry[0]) == path]
+    require(inspect(*registration, common, target, (row['branch'], row['head']), selected) == row
+            and records == list(registrations()) and selected == selected_tree(common, records)
+            and target == value('.', 'rev-parse', '--verify', 'refs/remotes/origin/main^{commit}'),
+            'checkout changed during verification')
+    return retained(path, selected, records)
+
+
+class Once(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        require(getattr(namespace, self.dest) is None, f'repeated {option_string}')
+        setattr(namespace, self.dest, values)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--main', required=True, help='freshly verified origin/main commit')
+    parser.add_argument('--main', action=Once, required=True, help='freshly verified origin/main commit')
     parser.add_argument('--expect', nargs=3, action='append', default=[], metavar=('PATH', 'BRANCH', 'HEAD'))
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--inventory', action=Once, nargs=2, metavar=('PATH', 'DEST'))
+    mode.add_argument('--before', action=Once, nargs=3, metavar=('PATH', 'DEST', 'INVENTORY_SHA256'))
+    mode.add_argument('--after', action=Once, nargs=2, metavar=('PATH', 'BEFORE_SHA256'))
     args = parser.parse_args()
     target = value('.', 'rev-parse', '--verify', 'refs/remotes/origin/main^{commit}')
     require(args.main == target, 'unexpected origin/main')
@@ -215,6 +333,12 @@ def main():
                 row['classification'] = 'uncertain'
     require(target == value('.', 'rev-parse', '--verify', 'refs/remotes/origin/main^{commit}') and
             selected == selected_tree(common, records), 'reference or selection changed')
+    if args.inventory or args.before or args.after:
+        require(not expected and not any(row.get('incomplete') for row in rows), 'incomplete inspection')
+        if rows[0]['selected']:
+            require(not rows[0]['tracked'] and not rows[0]['untracked'], 'selected main is dirty')
+        sys.stdout.buffer.write(retirement(args, rows, records, selected, common))
+        return
     report = dict(repository=str(common.parent), origin_main=target, worktrees=rows)
     if expected:
         report['missing'] = list(map(str, expected))
@@ -226,5 +350,5 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (OSError, ValueError, subprocess.CalledProcessError):
+    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError):
         sys.exit('Worktree inspection incomplete. Keep all checkouts.')
