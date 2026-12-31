@@ -164,7 +164,7 @@ begin
       end;
     end;
 
-    if rails.Count = 0 then raise Exception.Create('No calculated track available.');
+    if rails.Count = 0 then raise ENoCalculatedTrack.Create('No calculated track available.');
   except
     Result.Free;
     raise;
@@ -180,13 +180,18 @@ begin
   redraw_pad(True, False);
 end;
 
-procedure Tpad_form.sketchboard_buttonClick(Sender: TObject);
+procedure LaunchSketchboard(AllowBlank: Boolean);
 begin
   try
-    sbwindow.OpenSketchboard(pad_form, @CaptureTrack, @UpdateArtwork);
+    sbwindow.OpenSketchboard(pad_form, @CaptureTrack, @UpdateArtwork, AllowBlank);
   except
     on E: Exception do show_modal_message('Open Sketchboard failed. ' + E.Message);
   end;
+end;
+
+procedure Tpad_form.sketchboard_buttonClick(Sender: TObject);
+begin
+  LaunchSketchboard(True);
 end;
 
 procedure Tpad_form.sb_show_hide_items_on_pad_menu_entryClick(Sender: TObject);
@@ -194,7 +199,7 @@ var
   ShowItems: Boolean;
 begin
   if not sbwindow.HasTrackpadArtwork then begin
-    sketchboard_buttonClick(Sender);
+    LaunchSketchboard(False);
     Exit;
   end;
   ShowItems := not sb_show_hide_items_on_pad_menu_entry.Checked;

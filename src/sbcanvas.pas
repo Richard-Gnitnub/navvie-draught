@@ -30,12 +30,12 @@ type
     FGesture: TGesture;
     FZoom: Double;
     FPan, FOrigin, FLast: TPoint;
-    FAnchor: TPointF;
+    FAnchor, FHandle: TPointF;
     FPoints: TJSONArray;
     FChange: TNotifyEvent;
     FEditLabel: TLabelPrompt;
     function GetPlacing: Boolean;
-    function OnPaper(P: TPoint): Boolean;
+    function SceneryCentre(P: TPoint; out Q: TPointF): Boolean;
     function DrawingScale: Double;
     function GetItems: TJSONArray;
     function GetModified: Boolean;
@@ -43,6 +43,8 @@ type
     function GetCount: Integer;
     function View: TSBMatrix;
     function ToPage(P: TPoint): TPointF;
+    function Snapped(P: TPointF): TPointF;
+    procedure PaintGuides(const M: TSBMatrix);
     function Hit(P: TPointF): TJSONObject;
     function DragMatrix: TSBMatrix;
     procedure Push(Stack: TStringList);
@@ -71,7 +73,7 @@ type
     procedure SelectAll;
     procedure ClearSelection;
     procedure Fit;
-    procedure Reframe(W,H: Double);
+    procedure Reframe(W,H: Double; Paper: TJSONObject = nil);
     procedure ZoomBy(Factor: Double; Centre: TPoint);
     procedure Undo(Redo: Boolean = False);
     procedure Operate(Op: TOperation);
@@ -510,7 +512,7 @@ begin
   Changed;
 end;
 
-procedure TSketchCanvas.Reframe(W,H: Double);
+procedure TSketchCanvas.Reframe(W,H: Double; Paper: TJSONObject);
 var
   R: TRectF;
   I,J,K: Integer;
@@ -523,6 +525,7 @@ var
 begin
   if FPreview then Exit;
   CheckPage(W,H);
+  if Paper<>nil then CheckPaper(Paper);
   R := EmptyBox;
   for I:=0 to Items.Count-1 do IncludeItem(R,Items.Objects[I],IdentityMatrix);
   Placement := Doc.Arrays['placement'];
@@ -540,6 +543,8 @@ begin
       end;
     end;
   end;
+  if (Paper<>nil) and (W=Doc.Arrays['page'].Floats[0]) and (H=Doc.Arrays['page'].Floats[1]) then
+    R := EmptyBox;
   if R.Left<=R.Right then begin
     Factor := Min((W-20)/Max(1,R.Width),(H-20)/Max(1,R.Height));
     if not Doc.Nulls['track'] then Factor := Min(Factor,100/S);
@@ -556,6 +561,7 @@ begin
   Edit := TDrawingEdit.Create(Self);
   try
     Edit.Doc.Arrays['page'] := TJSONArray.Create([W,H]);
+    if Paper<>nil then Edit.Doc.Objects['paper'] := Paper.Clone as TJSONObject;
     if R.Left<=R.Right then begin
       for I:=0 to Edit.Items.Count-1 do begin
         TransformItem(Edit.Items.Objects[I],M);
@@ -801,13 +807,16 @@ begin
   else Result := Doc.Arrays['placement'].Floats[2];
 end;
 
-function TSketchCanvas.OnPaper(P: TPoint): Boolean;
-var Q: TPointF;
+function TSketchCanvas.SceneryCentre(P: TPoint; out Q: TPointF): Boolean;
 begin
   if not PtInRect(ClientRect,P) then Exit(False);
   Q := ToPage(P);
   Result := InRange(Q.X,0,Doc.Arrays['page'].Floats[0]) and
             InRange(Q.Y,0,Doc.Arrays['page'].Floats[1]);
+  if Result then begin
+    Q := Snapped(Q);
+    Result := PtInRect(ClientRect,Pixel(View,Q));
+  end;
 end;
 
 procedure TSketchCanvas.PickScenery(Kind: TScenery);
@@ -843,11 +852,10 @@ procedure TSketchCanvas.DropScenery(P: TPoint);
 var Q: TPointF; S: Double;
 begin
   if not Placing then Exit;
-  if not OnPaper(P) then begin
+  if not SceneryCentre(P,Q) then begin
     Choose(stSelect);
     Exit;
   end;
-  Q := ToPage(P);
   S := DrawingScale;
   if S>1e-6 then Add(NewScenery(FKind,Q.X,Q.Y,S))
   else begin
@@ -898,6 +906,55 @@ begin
   Result := XY((P.X-M.TX)/M.A,(P.Y-M.TY)/M.D);
 end;
 
+function GuideCount(Extent,Step: Double): Integer;
+begin
+  Result := Floor(Extent/Step);
+  // Decimal spacing can put an exact edge guide just below an integer quotient.
+  if SameValue((Result+1)*Step,Extent) then Inc(Result);
+end;
+
+function TSketchCanvas.Snapped(P: TPointF): TPointF;
+var Step: Double;
+begin
+  Result := P;
+  if (Doc.Find('paper')=nil) or not Doc.Objects['paper'].Booleans['snap'] then Exit;
+  Step := Doc.Objects['paper'].Floats['spacing'];
+  Result.X := Round(P.X/Step)*Step;
+  Result.Y := Round(P.Y/Step)*Step;
+  if InRange(P.X,0,Doc.Arrays['page'].Floats[0]) and InRange(P.Y,0,Doc.Arrays['page'].Floats[1]) then begin
+    Result.X := Min(Result.X,GuideCount(Doc.Arrays['page'].Floats[0],Step)*Step);
+    Result.Y := Min(Result.Y,GuideCount(Doc.Arrays['page'].Floats[1],Step)*Step);
+  end;
+end;
+
+procedure TSketchCanvas.PaintGuides(const M: TSBMatrix);
+var
+  I: Integer;
+  W,H,Step: Double;
+  Margins: TJSONArray;
+  P,Q: TPoint;
+begin
+  if Preview or (Doc.Find('paper')=nil) or not Doc.Objects['paper'].Booleans['guides'] then Exit;
+  W := Doc.Arrays['page'].Floats[0];
+  H := Doc.Arrays['page'].Floats[1];
+  Step := Doc.Objects['paper'].Floats['spacing'];
+  Canvas.Pen.Width := 1;
+  Canvas.Pen.Color := $00DAD6C7;
+  Canvas.Pen.Style := psDot;
+  // Keep major guides legible at low zoom. Snap still uses the exact interval.
+  while Step*M.A<6 do Step := 2*Step;
+  for I:=1 to GuideCount(W,Step) do
+    Canvas.Line(Pixel(M,XY(I*Step,0)),Pixel(M,XY(I*Step,H)));
+  for I:=1 to GuideCount(H,Step) do
+    Canvas.Line(Pixel(M,XY(0,I*Step)),Pixel(M,XY(W,I*Step)));
+  Margins := Doc.Objects['paper'].Arrays['margins'];
+  Canvas.Pen.Color := Accent;
+  P := Pixel(M,XY(Margins.Floats[0],Margins.Floats[1]));
+  Q := Pixel(M,XY(W-Margins.Floats[2],H-Margins.Floats[3]));
+  if (P.X<Q.X) and (P.Y<Q.Y) then Canvas.Rectangle(P.X,P.Y,Q.X,Q.Y);
+  Canvas.Pen.Style := psSolid;
+end;
+
 procedure TSketchCanvas.Fit;
 begin
   FZoom := 1;
@@ -934,15 +991,24 @@ begin
 end;
 
 function TSketchCanvas.DragMatrix: TSBMatrix;
-var A,B: TPointF; SX,SY: Double;
+var A,B,Target: TPointF; SX,SY: Double;
 begin
   A := ToPage(FOrigin)-FAnchor;
   B := ToPage(FLast)-FAnchor;
   case FGesture of
-    gsMove: Result := OffsetBy(B.X-A.X,B.Y-A.Y);
+    gsMove: begin
+      B := Snapped(FHandle+(B-A))-FHandle;
+      Result := OffsetBy(B.X,B.Y);
+    end;
     gsRotate: Result := Pivot(FAnchor,ArcTan2(B.Y,B.X)-ArcTan2(A.Y,A.X),1,1);
     gsResize:
       begin
+        Target := FHandle+(B-A);
+        B := Snapped(Target)-FAnchor;
+        A := FHandle-FAnchor;
+        // Keep the dragged coordinate if its guide reaches or crosses the fixed corner.
+        if B.X*A.X<=0 then B.X := Target.X-FAnchor.X;
+        if B.Y*A.Y<=0 then B.Y := Target.Y-FAnchor.Y;
         SX:=1; SY:=1;
         if Abs(A.X)>0.01 then SX := EnsureRange(B.X/A.X,0.01,100.0);
         if Abs(A.Y)>0.01 then SY := EnsureRange(B.Y/A.Y,0.01,100.0);
@@ -958,7 +1024,8 @@ var
   M,TM: TSBMatrix;
   I: Integer;
   R: TRectF;
-  P,Q: TPoint;
+  P,Q,Tip: TPoint;
+  Centre,EndPoint: TPointF;
 begin
   if (Width<=0) or (Height<=0) then Exit;
   M := View;
@@ -970,12 +1037,15 @@ begin
     FDirty := False;
   end;
   Canvas.Draw(0,0,FBuffer);
-  if Placing and OnPaper(FLast) then begin
+  Canvas.Brush.Style := bsClear;
+  PaintGuides(M);
+  if Placing and SceneryCentre(FLast,Centre) then begin
+    Tip := Pixel(M,Centre);
     TM := IdentityMatrix;
     TM.A := M.A*DrawingScale;
     TM.D := TM.A;
-    TM.TX := FLast.X-100*TM.A;
-    TM.TY := FLast.Y-100*TM.D;
+    TM.TX := Tip.X-100*TM.A;
+    TM.TY := Tip.Y-100*TM.D;
     PaintView(FStamp,Canvas,TM,True);
   end;
   Canvas.Brush.Style := bsClear;
@@ -1000,16 +1070,18 @@ begin
     end;
   end;
   if FPoints.Count=0 then Exit;
+  EndPoint := Snapped(ToPage(FLast));
+  Tip := Pixel(M,EndPoint);
   Canvas.Pen.Width := 2;
   P := Pixel(M,Pt(FPoints,0));
   case FTool of
-    stRect: Canvas.Rectangle(Rect(Min(P.X,FLast.X),Min(P.Y,FLast.Y),Max(P.X,FLast.X),Max(P.Y,FLast.Y)));
-    stEllipse: Canvas.Ellipse(Min(P.X,FLast.X),Min(P.Y,FLast.Y),Max(P.X,FLast.X),Max(P.Y,FLast.Y));
+    stRect: Canvas.Rectangle(Rect(Min(P.X,Tip.X),Min(P.Y,Tip.Y),Max(P.X,Tip.X),Max(P.Y,Tip.Y)));
+    stEllipse: Canvas.Ellipse(Min(P.X,Tip.X),Min(P.Y,Tip.Y),Max(P.X,Tip.X),Max(P.Y,Tip.Y));
     else begin
       Canvas.MoveTo(P.X,P.Y);
       if (FTool=stCurve) and (FPoints.Count=2) then
         for I:=1 to 32 do begin
-          Q := Pixel(M,CurveAt(Pt(FPoints,0),Pt(FPoints,1),ToPage(FLast),I/32));
+          Q := Pixel(M,CurveAt(Pt(FPoints,0),Pt(FPoints,1),EndPoint,I/32));
           Canvas.LineTo(Q.X,Q.Y);
         end
       else begin
@@ -1017,7 +1089,7 @@ begin
           Q := Pixel(M,Pt(FPoints,I));
           Canvas.LineTo(Q.X,Q.Y);
         end;
-        Canvas.LineTo(FLast.X,FLast.Y);
+        Canvas.LineTo(Tip.X,Tip.Y);
         if FTool=stPolygon then Canvas.LineTo(P.X,P.Y);
       end;
     end;
@@ -1060,6 +1132,7 @@ begin
   end;
   if (Button<>mbLeft) or FPreview then Exit;
   P := ToPage(FOrigin);
+  if FTool<>stSelect then P := Snapped(P);
   case FTool of
     stSelect:
       begin
@@ -1070,7 +1143,11 @@ begin
             if I=4 then Q.Y := Pixel(View,R.TopLeft).Y-22;
             if (Abs(Q.X-X)<=6) and (Abs(Q.Y-Y)<=6) then begin
               if I=4 then begin FGesture:=gsRotate; FAnchor:=Corner(R,4); end
-              else begin FGesture:=gsResize; FAnchor:=Corner(R,(I+2) mod 4); end;
+              else begin
+                FGesture := gsResize;
+                FHandle := Corner(R,I);
+                FAnchor := Corner(R,(I+2) mod 4);
+              end;
               Exit;
             end;
           end;
@@ -1084,7 +1161,11 @@ begin
           FSelected.Clear;
           if Obj<>nil then FSelected.Add(Obj);
         end;
-        if FSelected.IndexOf(Obj)>=0 then begin FGesture:=gsMove; FAnchor:=XY(0,0); end;
+        if FSelected.IndexOf(Obj)>=0 then begin
+          FGesture := gsMove;
+          FHandle := SelectionBounds.TopLeft;
+          FAnchor := XY(0,0);
+        end;
         Changed(False);
       end;
     stText:
@@ -1136,19 +1217,24 @@ begin
 end;
 
 procedure TSketchCanvas.MouseUp(Button: TMouseButton; Shift: TShiftState; X,Y: Integer);
-var M: TSBMatrix;
+var M: TSBMatrix; EndPoint: TPointF;
 begin
   inherited;
   FLast := Point(X,Y);
   try
     if FGesture=gsDraw then begin
       if (Abs(X-FOrigin.X)+Abs(Y-FOrigin.Y)>2) then begin
-        FPoints.Add(Pair(ToPage(FLast)));
-        FinishShape;
+        EndPoint := Snapped(ToPage(FLast));
+        if EndPoint=Pt(FPoints,0) then FPoints.Clear
+        else begin
+          FPoints.Add(Pair(EndPoint));
+          FinishShape;
+        end;
       end else FPoints.Clear;
     end else if (FGesture in [gsMove,gsRotate,gsResize]) and (FLast<>FOrigin) then begin
       M := DragMatrix;
-      Transform(M);
+      if (M.A<>1) or (M.D<>1) or (M.B<>0) or (M.C<>0) or (M.TX<>0) or (M.TY<>0) then
+        Transform(M);
     end;
   finally
     FGesture := gsNone;

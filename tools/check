@@ -165,6 +165,15 @@ pdfimages -list paint/willowbrook.pdf >"$run/images"
 for kind in image smask; do
     awk -v kind="$kind" '$3==kind{n++}END{exit n!=20}' "$run/images"
 done
+# The 50 mm colour fixture rounds to 142 points, or 2840 pixels at 1440 dpi.
+check_paper_pixel() {
+    local sample=$1 dpi=$2 x=$3 y=$4
+    pdftoppm -singlefile -r "$dpi" -x "$x" -y "$y" -W 1 -H 1 colour.pdf >"$run/$sample.ppm"
+    diff -q "$run/$sample.ppm" <(printf 'P6\n1 1\n255\n\xa0\xc0\xe0')
+}
+check_paper_pixel colour 72 70 70
+check_paper_pixel colour-right 1440 2839 1420
+check_paper_pixel colour-bottom 1440 1420 2839
 pdftoppm -singlefile -scale-to 1130 -png paint/willowbrook.pdf paint/plan
 sha256sum paint/willowbrook.png portrait.png paint/plan.png >"$run/exports"
 diff -u "$tools/exports.txt" "$run/exports"

@@ -8,6 +8,7 @@ uses Classes, SysUtils, Forms, Controls, Graphics, StdCtrls, ExtCtrls, Buttons,
   Spin, fpjson, sbcanvas, sbassets;
 
 type
+  ENoCalculatedTrack = class(Exception);
   TCaptureTrack = function: TJSONObject;
   TUpdateArtwork = procedure(Visible: Boolean);
   TSketchboardForm = class(TForm)
@@ -17,10 +18,17 @@ type
     FUpdateArtwork: TUpdateArtwork;
     FLastRevision: QWord;
     FShowArtwork: TCheckBox;
-    FReturn: TButton;
+    FReturn, FBlank: TButton;
     FFile, FTitle: string;
     FSync: Boolean;
-    FToolBar, FSidebar: TPanel;
+    FToolBar, FSidebar, FSetup: TPanel;
+    FPanelToggle: TButton;
+    FPanelHidden, FEditingPage: Boolean;
+    FDimensions: array[0..6] of TEdit;
+    FPageError: TLabel;
+    FPageColour: TEdit;
+    FGuides, FSnap: TCheckBox;
+    FPickColour: TButton;
     FTools: array[TTool] of TSpeedButton;
     FSymbols: array[TScenery] of TSpeedButton;
     FStyles: array[TDrawStyle] of TSpeedButton;
@@ -33,6 +41,9 @@ type
     FWidth, FOpacity: TFloatSpinEdit;
     FWidthCaption, FOpacityCaption: TLabel;
     procedure BuildControls;
+    procedure BuildPageSetup;
+    procedure ShowPage;
+    procedure ApplyPage(Sender: TObject);
     procedure BuildPalette;
     procedure SymbolDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X,Y: Integer);
     procedure SymbolMove(Sender: TObject; Shift: TShiftState; X,Y: Integer);
@@ -53,7 +64,7 @@ type
     function Confirm: Boolean;
     function Save(AsNew: Boolean): Boolean;
     procedure WritePage(const Ext: string);
-    procedure StartDrawing;
+    procedure StartDrawing(Linked: Boolean = True);
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
@@ -63,7 +74,8 @@ type
     property Editor: TSketchCanvas read FEditor;
   end;
 
-procedure OpenSketchboard(Owner: TComponent; Capture: TCaptureTrack; UpdateArtwork: TUpdateArtwork);
+procedure OpenSketchboard(Owner: TComponent; Capture: TCaptureTrack; UpdateArtwork: TUpdateArtwork;
+  AllowBlank: Boolean = True);
 function HasTrackpadArtwork: Boolean;
 procedure SetTrackpadVisibility(ShowItems: Boolean);
 procedure DrawTrackpadArtwork(Target: TCanvas; OriginX, OriginY, PixelsPerMMX, PixelsPerMMY: Double);
@@ -77,6 +89,7 @@ uses Dialogs, Math, LCLType, Types, LazUTF8, sbmodel, sbpaint;
 const
   AppTitle = 'Open Sketchboard';
   FileMask = 'Sketchboard drawing|*.sketchboard';
+  OpenMask = 'Drawings|*.sketchboard;*.sk9;*.SK9|'+FileMask+'|SK9 (page only)|*.sk9;*.SK9';
   DarkTeal = $003E3916;
   LightPanel = $00FAFBF9;
   ToolNames: array[TTool] of string =
@@ -91,11 +104,12 @@ const
     'Click corners. Double-click or press Enter to finish. Esc cancels.',
     'Click on the page to add lettering.');
   OpNames: array[TOperation] of string = ('Duplicate','Delete','Bring front','Send back','Group','Ungroup');
-  Sizes: array[0..4,0..1] of Double = ((210,148),(297,210),(420,297),(594,420),(279.4,215.9));
+  Sizes: array[0..5,0..1] of Double = ((UsualPageWidth,UsualPageHeight),
+    (210,148),(297,210),(420,297),(594,420),(279.4,215.9));
   acNew=1; acOpen=2; acSave=3; acSaveAs=4; acUndo=5; acRedo=6; acPreview=7; acPNG=8; acPDF=9;
   acExample=10; acUpdate=11; acRotateL=12; acRotateR=13; acImage=14; acFit=15;
   acZoomIn=16; acZoomOut=17; acReframe=18; acReturn=19;
-  acScenery=20;
+  acScenery=20; acBlank=21; acPanel=22; acPage=23; acTitle=24;
   StyleName: array[TDrawStyle] of string = ('Plain','Meadow','Pasture','Field','Yard',
     'Platform','Water','Road','Hedge','Leader','Title','Label','Note');
 
@@ -241,7 +255,10 @@ var
 begin
   Bar := Panel(Self,alTop,56,DarkTeal);
   Title(Bar,AppTitle,16,0,182,56,13,True).Font.Color := clWhite;
-  Btn(Bar,'New',204,12,60,acNew,@ClickAction);
+  with Btn(Bar,'New',204,12,60,acNew,@ClickAction) do begin
+    Hint := 'New drawing with current track when launched from Templot (Ctrl+N)';
+    ShowHint := True;
+  end;
   Btn(Bar,'Open',268,12,68,acOpen,@ClickAction);
   Btn(Bar,'Save',340,12,65,acSave,@ClickAction);
   Btn(Bar,'Save as',409,12,82,acSaveAs,@ClickAction);
@@ -255,7 +272,9 @@ begin
   RightButton(Bar,'PNG',141,12,61,acPNG);
   RightButton(Bar,'PDF',75,12,61,acPDF);
   Footer := Panel(Self,alBottom,42,LightPanel);
-  FStatus := Title(Footer,'',14,0,Footer.Width-254,42,9);
+  Btn(Footer,'Page setup',10,5,106,acPage,@ClickAction);
+  FPanelToggle := Btn(Footer,'Hide panel',120,5,106,acPanel,@ClickAction);
+  FStatus := Title(Footer,'',236,0,Footer.Width-470,42,9);
   FStatus.Anchors := [akLeft,akTop,akRight];
   RightButton(Footer,'-',227,5,36,acZoomOut);
   FZoom := Title(Footer,'100%',Footer.Width-190,0,60,42,9,True);
@@ -289,13 +308,15 @@ begin
       B.OnClick := @ToolClick;
     end;
   end;
+  BuildPageSetup;
   FSidebar := Panel(Self,alRight,264,LightPanel);
-  Title(FSidebar,'PAGE',16,10,220,24,9,True);
+  Title(FSidebar,'PAGE',16,10,100,24,9,True);
+  FBlank := Btn(FSidebar,'New blank',127,3,121,acBlank,@ClickAction);
   FPage := TComboBox.Create(Self);
   FPage.Parent := FSidebar;
   FPage.SetBounds(16,40,105,30);
   FPage.Style := csDropDownList;
-  FPage.Items.AddStrings(['A5','A4','A3','A2','Letter']);
+  FPage.Items.AddStrings(['Usual','A5','A4','A3','A2','Letter']);
   FPage.OnSelect := @ChangePage;
   FOrientation := Btn(FSidebar,'Landscape',127,38,121,0,@ChangePage);
   FPaper := Title(FSidebar,'',16,74,230,22,9);
@@ -332,6 +353,121 @@ begin
   for Op:=Low(TOperation) to High(TOperation) do
     FOperations[Op] := Btn(FSidebar,OpNames[Op],16+(Ord(Op) mod 2)*119,
       503+(Ord(Op) div 2)*37,113,Ord(Op),@OperationClick);
+end;
+
+procedure TSketchboardForm.BuildPageSetup;
+const
+  Names: array[0..6] of string = ('PageWidth','PageHeight','MarginLeft','MarginTop',
+    'MarginRight','MarginBottom','GuideSpacing');
+  Labels: array[0..6] of string = ('Width','Height','Left margin','Top margin',
+    'Right margin','Bottom margin','Guide spacing');
+var I,Y: Integer;
+begin
+  FSetup := Panel(Self,alRight,264,LightPanel);
+  FSetup.Visible := False;
+  Title(FSetup,'PAGE SETUP  (mm)',16,10,232,26,10,True);
+  for I:=0 to High(FDimensions) do begin
+    Y := 44+I*38;
+    FDimensions[I] := TEdit.Create(Self);
+    with FDimensions[I] do begin
+      Parent := FSetup;
+      Name := Names[I];
+      SetBounds(140,Y,108,30);
+    end;
+    Title(FSetup,Labels[I],16,Y,122,30).FocusControl := FDimensions[I];
+  end;
+  FPickColour := Btn(FSetup,'Page colour…',16,310,118,0,@EditColour);
+  FPageColour := TEdit.Create(Self);
+  FPageColour.Name := 'PageColour';
+  FPageColour.Parent := FSetup;
+  FPageColour.SetBounds(140,311,108,30);
+  FGuides := TCheckBox.Create(Self);
+  FGuides.Parent := FSetup;
+  FGuides.SetBounds(16,354,230,28);
+  FGuides.Caption := 'Show guides';
+  FSnap := TCheckBox.Create(Self);
+  FSnap.Parent := FSetup;
+  FSnap.SetBounds(16,390,230,28);
+  FSnap.Caption := 'Snap to guides';
+  FPageError := Title(FSetup,'',16,434,232,56,9);
+  FPageError.WordWrap := True;
+  FPageError.Font.Color := clMaroon;
+  Btn(FSetup,'Apply page',16,496,124,0,@ApplyPage);
+  Btn(FSetup,'Done',146,496,102,acPage,@ClickAction);
+  Btn(FSetup,'Add title',16,548,232,acTitle,@ClickAction);
+end;
+
+function PageDimension(Doc,Paper: TJSONObject; I: Integer): Double;
+begin
+  case I of
+    0,1: Result := Doc.Arrays['page'].Floats[I];
+    2..5: Result := Paper.Arrays['margins'].Floats[I-2];
+    else Result := Paper.Floats['spacing'];
+  end;
+end;
+
+procedure TSketchboardForm.ShowPage;
+var I: Integer; Paper: TJSONObject;
+begin
+  Paper := PaperSettings(Editor.Doc);
+  try
+    for I:=0 to High(FDimensions) do
+      FDimensions[I].Text := FloatToStr(PageDimension(Editor.Doc,Paper,I));
+    FGuides.Checked := Paper.Booleans['guides'];
+    FSnap.Checked := Paper.Booleans['snap'];
+    FPageColour.Text := Paper.Strings['colour'];
+    FPageError.Caption := '';
+  finally
+    Paper.Free;
+  end;
+end;
+
+procedure TSketchboardForm.ApplyPage(Sender: TObject);
+const
+  SizeError = 'Page size must be 50 to 10000 mm.';
+var I: Integer; Values: array[0..6] of Double; Paper: TJSONObject; Same: Boolean;
+begin
+  Paper := PaperSettings(Editor.Doc);
+  try
+    try
+      Same := (FGuides.Checked=Paper.Booleans['guides']) and (FSnap.Checked=Paper.Booleans['snap'])
+        and SameText(Trim(FPageColour.Text),Paper.Strings['colour']);
+      for I:=0 to High(Values) do begin
+        // The displayed value can be rounded. Keep the saved precision until edited.
+        Values[I] := PageDimension(Editor.Doc,Paper,I);
+        if Trim(FDimensions[I].Text)=FloatToStr(Values[I]) then Continue;
+        Values[I] := StrToFloatDef(Trim(FDimensions[I].Text),-1);
+        if IsNan(Values[I]) or IsInfinite(Values[I]) then Values[I] := -1;
+        if I<2 then begin
+          if (Values[I]<>Editor.Doc.Arrays['page'].Floats[I]) and
+             not InRange(Values[I],50,10000) then raise EConvertError.Create(SizeError);
+        end else if I<6 then begin
+          Same := Same and (Paper.Arrays['margins'].Floats[I-2]=Values[I]);
+          Paper.Arrays['margins'].Floats[I-2] := Values[I];
+        end else begin
+          Same := Same and (Paper.Floats['spacing']=Values[I]);
+          Paper.Floats['spacing'] := Values[I];
+        end;
+      end;
+      if Same then begin
+        if (Values[0]<>Editor.Doc.Arrays['page'].Floats[0]) or
+           (Values[1]<>Editor.Doc.Arrays['page'].Floats[1]) then Editor.Reframe(Values[0],Values[1])
+        else ShowPage;
+        Exit;
+      end;
+      Paper.Booleans['guides'] := FGuides.Checked;
+      Paper.Booleans['snap'] := FSnap.Checked;
+      Paper.Strings['colour'] := Trim(FPageColour.Text);
+      Editor.Reframe(Values[0],Values[1],Paper);
+    except
+      on E: EConvertError do begin
+        ShowPage;
+        FPageError.Caption := E.Message;
+      end;
+    end;
+  finally
+    Paper.Free;
+  end;
 end;
 
 procedure TSketchboardForm.BuildPalette;
@@ -422,7 +558,10 @@ begin
   FSync := True;
   try
     FToolBar.Visible := not Editor.Preview;
-    FSidebar.Visible := not Editor.Preview;
+    FSidebar.Visible := not (Editor.Preview or FPanelHidden or FEditingPage);
+    FSetup.Visible := FEditingPage and not (Editor.Preview or FPanelHidden);
+    if FPanelHidden then FPanelToggle.Caption := 'Show panel' else FPanelToggle.Caption := 'Hide panel';
+    if FEditingPage and (FLastRevision<>Editor.Revision) then ShowPage;
     if Editor.Preview then FPreview.Caption:='Edit page' else FPreview.Caption:='Preview';
     for T:=Low(TTool) to High(TTool) do FTools[T].Down := T=Editor.Tool;
     FUndo.Enabled := (Editor.UndoStack.Count>0) and not Editor.Preview;
@@ -440,6 +579,7 @@ begin
       if (Abs(Sizes[I,0]-Max(W,H))<0.01) and (Abs(Sizes[I,1]-Min(W,H))<0.01) then FPage.ItemIndex := I;
     if W>=H then FOrientation.Caption := 'Landscape' else FOrientation.Caption := 'Portrait';
     FPaper.Caption := Format('%g × %g mm',[W,H]);
+    FBlank.Visible := Assigned(FCapture);
     FUpdate.Visible := Assigned(FCapture);
     FReturn.Visible := Assigned(FUpdateArtwork);
     FShowArtwork.Visible := Assigned(FUpdateArtwork);
@@ -578,16 +718,18 @@ begin
     Editor.SetFocus;
     Exit;
   end;
-  S := Editor.Selected.Get(K,'#233d43');
+  if Sender=FPickColour then S := FPageColour.Text
+  else S := Editor.Selected.Get(K,'#233d43');
   if S='none' then S:='#ffffff';
   D := TColorDialog.Create(Self);
   try
-    RGB := StrToInt('$'+Copy(S,2,6));
+    RGB := StrToIntDef('$'+Copy(S,2,6),$ffffff);
     D.Color := RGBToColor((RGB shr 16) and 255,(RGB shr 8) and 255,RGB and 255);
     if D.Execute then begin
       RGB := ColorToRGB(D.Color);
       S := '#'+IntToHex(Red(RGB),2)+IntToHex(Green(RGB),2)+IntToHex(Blue(RGB),2);
-      Editor.SetValue(K,TJSONString.Create(S));
+      if Sender=FPickColour then FPageColour.Text := S
+      else Editor.SetValue(K,TJSONString.Create(S));
     end;
   finally
     D.Free;
@@ -612,13 +754,13 @@ begin
   end;
 end;
 
-procedure TSketchboardForm.StartDrawing;
+procedure TSketchboardForm.StartDrawing(Linked: Boolean);
 var D,Track: TJSONObject;
 begin
   if not Confirm then Exit;
   D := NewDrawing;
   try
-    if Assigned(FCapture) then begin
+    if Linked and Assigned(FCapture) then begin
       Track := FCapture();
       try RefreshTrack(D,Track); finally Track.Free; end;
     end;
@@ -638,7 +780,10 @@ begin
   D := LoadDrawing(FileName);
   FTitle := ChangeFileExt(ExtractFileName(FileName),'');
   FFile := ExpandFileName(FileName);
-  if Example or SameFileName(FFile,ExampleFile) then begin
+  if SameText(ExtractFileExt(FFile),'.sk9') then begin
+    FTitle := FTitle+' (SK9 page only)';
+    FFile := '';
+  end else if Example or SameFileName(FFile,ExampleFile) then begin
     FFile := '';
     FTitle := 'Willowbrook';
   end;
@@ -718,13 +863,30 @@ begin
   ID := TControl(Sender).Tag;
   Centre := Point(Editor.Width div 2,Editor.Height div 2);
   case ID of
+    acTitle: begin
+      FEditingPage := False;
+      Editor.Choose(stText);
+      Editor.DrawStyle := dsTitle;
+      StateChanged(Self);
+    end;
+    acPanel,acPage: begin
+      if Editor.Preview then Editor.Preview := False;
+      if ID=acPanel then FPanelHidden := not FPanelHidden
+      else begin
+        FEditingPage := FPanelHidden or not FEditingPage;
+        FPanelHidden := False;
+        if FEditingPage then ShowPage;
+      end;
+      StateChanged(Self);
+    end;
     acNew: StartDrawing;
+    acBlank: StartDrawing(False);
     acOpen,acImage:
       begin
         D := TOpenDialog.Create(Self);
         try
           D.Options := [ofFileMustExist,ofEnableSizing];
-          if ID=acOpen then D.Filter := FileMask
+          if ID=acOpen then D.Filter := OpenMask
           else D.Filter := 'Pictures|*.png;*.jpg;*.jpeg;*.bmp';
           if D.Execute then begin
             if ID=acOpen then LoadFile(D.FileName)
@@ -771,7 +933,7 @@ begin
     VK_O: begin
       with TOpenDialog.Create(Self) do
       try
-        Filter := FileMask;
+        Filter := OpenMask;
         if Execute then LoadFile(FileName);
       finally
         Free;
@@ -828,7 +990,8 @@ begin
   if not FSync then PublishArtwork(FShowArtwork.Checked);
 end;
 
-procedure OpenSketchboard(Owner: TComponent; Capture: TCaptureTrack; UpdateArtwork: TUpdateArtwork);
+procedure OpenSketchboard(Owner: TComponent; Capture: TCaptureTrack; UpdateArtwork: TUpdateArtwork;
+  AllowBlank: Boolean);
 var Board: TSketchboardForm;
 begin
   if ActiveBoard<>nil then begin
@@ -840,7 +1003,16 @@ begin
   try
     Board.FCapture := Capture;
     Board.FUpdateArtwork := UpdateArtwork;
-    Board.StartDrawing;
+    // An empty Trackpad must still allow Open and New blank.
+    try
+      Board.StartDrawing;
+    except
+      on E: ENoCalculatedTrack do begin
+        if not AllowBlank then raise;
+        Board.StateChanged(Board);
+        Board.FStatus.Caption := E.Message;
+      end;
+    end;
     Board.Show;
     ActiveBoard := Board;
   except

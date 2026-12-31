@@ -15,10 +15,11 @@ type
     procedure sb_show_hide_items_on_pad_menu_entryClick(Sender: TObject);
   end;
   {$IFNDEF SB_LCL}
+  ENoCalculatedTrack = class(Exception);
   TCaptureTrack = function: TJSONObject;
   TUpdateArtwork = procedure(Available: Boolean);
   sbwindow = class
-    class procedure OpenSketchboard(Owner: TComponent; Capture: TCaptureTrack; Update: TUpdateArtwork);
+    class procedure OpenSketchboard(Owner: TComponent; Capture: TCaptureTrack; Update: TUpdateArtwork; AllowBlank: Boolean);
     class function HasTrackpadArtwork: Boolean;
     class procedure SetTrackpadVisibility(Enabled: Boolean);
   end;
@@ -90,7 +91,7 @@ begin
   Result := not cancelled;
 end;
 {$ELSE}
-class procedure sbwindow.OpenSketchboard(Owner: TComponent; Capture: TCaptureTrack; Update: TUpdateArtwork);
+class procedure sbwindow.OpenSketchboard(Owner: TComponent; Capture: TCaptureTrack; Update: TUpdateArtwork; AllowBlank: Boolean);
 begin
   Assert(Owner = pad_form);
   readTrack := Capture;
@@ -314,6 +315,14 @@ begin
     Assert(pad_form.FindComponent('OpenSketchboardForm') = nil);
     Assert(CanCloseSketchboard);
     messageText := '';
+
+    // The Sketchboard button can start blank even when Alt+End has nothing to show.
+    pad_form.sketchboard_buttonClick(nil);
+    board := pad_form.FindComponent('OpenSketchboardForm') as TSketchboardForm;
+    Assert(Assigned(board), 'Empty Trackpad failed to launch Sketchboard');
+    Assert((messageText = '') and board.Visible and board.Editor.Doc.Nulls['track']);
+    Assert(not board.Editor.Modified and not sbwindow.HasTrackpadArtwork);
+    board.Free;
     {$ENDIF}
     bg.bg_copied := True;
     bg.template_info.keep_dims.box_dims1.bgnd_code_077 := 1;
