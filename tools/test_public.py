@@ -52,7 +52,8 @@ def test_workflow(repo, scratch):
     receipts.rename(Path(scratch) / 'failed')
 
     hashes = (repo / 'tools/exports.txt').read_text().splitlines()
-    complete_results = hashes + ['PASS public checks including 7 editor suites and 5 simulated callbacks']
+    complete_results = hashes + ['PASS AGENTS.md and five Navvie skills',
+                                 'PASS public checks including 7 editor suites and 5 simulated callbacks']
     verify('complete public results', True, complete_results)
 
     # Replay the real receipt with a faulty checker that reports success.
@@ -64,7 +65,9 @@ def test_workflow(repo, scratch):
         with damaged_file(receipt / name, data):
             verify(f'rejected {case}', False, ['FAIL incomplete public evidence'])
 
-    for name in ('landscape', 'portrait', 'images'):
+    reject_evidence('guidance', 'substituted guidance', (receipt / 'publication').read_bytes())
+    reject_evidence('guidance', 'duplicate guidance', (receipt / 'guidance').read_bytes() * 2)
+    for name in ('guidance', 'landscape', 'portrait', 'images'):
         reject_evidence(name, f'missing {name}', None)
         reject_evidence(name, f'empty {name}', b'')
     for name, other in (('landscape', 'portrait'), ('portrait', 'landscape')):
@@ -103,13 +106,15 @@ with tempfile.TemporaryDirectory() as tmp:
         test_workflow(repo, tmp)
         raise SystemExit(0)
 
+    def run_check(*command, **options):
+        run = subprocess.run(command, cwd=repo, env={**env, **options}, capture_output=True, text=True)
+        evidence = Path(run.stdout.splitlines()[0].removeprefix('Evidence: '))
+        return run, evidence, (evidence / 'status').read_text().splitlines()
+
     def reject(case, status, *, log_line=None, **options):
-        run = subprocess.run(['tools/check'], cwd=repo, env={**env, **options},
-                             capture_output=True, text=True)
+        run, evidence, record = run_check('tools/check', **options)
         if run.returncode == 0 or status not in run.stdout.splitlines():
             raise AssertionError((case, status, run.stdout, run.stderr))
-        evidence = Path(run.stdout.splitlines()[0].removeprefix('Evidence: '))
-        record = (evidence / 'status').read_text().splitlines()
         for expected in (status, 'NOT RUN host archive and patch',
                          'NOT RUN real Templot 5 and interactive IDE checks',
                          'NOT RUN private publication preflight and local application builds'):
@@ -125,6 +130,17 @@ with tempfile.TemporaryDirectory() as tmp:
             reject(path, status)
 
     reject('missing Lazarus source', 'BLOCKED prerequisites', L=str(repo / 'absent'))
+
+    # No private archive or configuration is present in this clone.
+    missing = repo / 'absent.zip'
+    for mode in ('host', 'all'):
+        run, evidence, status = run_check(f'tools/check-{mode}', missing)
+        log = (evidence / 'log').read_text().splitlines()
+        if (run.returncode != 2 or status[-1] != 'BLOCKED prerequisites'
+                or f'Missing host archive: {missing}' not in log
+                or any(line.startswith('PASS ') for line in status + run.stdout.splitlines())):
+            raise AssertionError((mode, run.returncode, status, run.stdout))
+        print('PASS missing archive blocks', mode)
 
     # Supply the bootstrap tools and other prerequisites without touching the system PATH.
     without_tar = Path(tmp) / 'without-tar'
@@ -147,6 +163,33 @@ with tempfile.TemporaryDirectory() as tmp:
     damage('src/sbmodel.pas', b'changed input', 'FAIL manifest')
     results = (repo / 'tools/results.txt').read_bytes()
     damage('tools/results.txt', results.split(b'\n', 1)[1], 'FAIL manifest')
+
+    def reject_guidance(path, before, after):
+        original = (repo / path).read_bytes()
+        assert original.count(before) == 1, path
+        damage(path, original.replace(before, after), 'FAIL safeguards')
+
+    damage('.agents/skills/navvie-editor/SKILL.md', None, 'FAIL safeguards')
+    reject_guidance('AGENTS.md', b'$navvie-verify', b'$navvie-other')
+    reject_guidance('AGENTS.md', b'Record exact revision', b'TODO')
+    reject_guidance('AGENTS.md', b'Require explicit approval each time and ', b'Require ')
+    route = b'[relevant checks](src/VERIFICATION.md)'
+    reject_guidance('AGENTS.md', route, b'`' + route + b'`')
+    reject_guidance('AGENTS.md', route, b'!' + route)
+    reject_guidance('.agents/skills/navvie-templot/SKILL.md', b'Never infer a real host pass', b'Infer a pass')
+    reject_guidance('.agents/skills/navvie-editor/SKILL.md', b'description:', b'description')
+    reject_guidance('.agents/skills/navvie-templot/SKILL.md', b'name: navvie-templot', b'name: navvie-editor')
+    reject_guidance('.agents/skills/navvie-verify/SKILL.md', b'choose checks', b'place icons')
+    reject_guidance('.agents/skills/navvie-publish/SKILL.md', b'licensing/README.md', b'licensing/absent.md')
+    reject_guidance('.agents/skills/navvie-verify/SKILL.md', b'#match-the-change-to-its-checks', b'#absent')
+    reject_guidance('AGENTS.md', b'](README.md)', b'] (missing.md)')
+    reject_guidance('AGENTS.md', b'](README.md)', b'](missing/../README.md)')
+    reject_guidance('.agents/skills/navvie-worktree/SKILL.md', b'# PyCharm and linked worktrees', b'#  ')
+    reject_guidance('src/VERIFICATION.md', b'### GitHub Actions', b'```md\n### GitHub Actions\n```')
+    marker = b'/ho' + b'me/example/fictional'
+    reject_guidance('AGENTS.md', b'Navvie Draught', marker)
+    reject_guidance('.agents/skills/navvie-editor/SKILL.md', b'# Open Sketchboard editor', b'# ' + marker)
+    damage('tools/test_guidance.py', b'', 'FAIL safeguards')
     damage('tools/test_worktree.py', b'', 'FAIL safeguards')
     damage('tools/test_publication.py', (repo / 'tools/test_worktree.py').read_bytes(), 'FAIL safeguards')
 

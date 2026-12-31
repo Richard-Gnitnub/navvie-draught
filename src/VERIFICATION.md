@@ -12,7 +12,7 @@ tools/check-all
 
 Choose the level you need. Use Python 3.10+ with assertions enabled. Each command builds fresh inputs under the ignored build directory. Evidence goes outside the worktree. See [local setup](../tools/README.md) for prerequisites and the interactive PyCharm tests.
 
-- `tools/check` verifies the 23-entry manifest, builds Sketchboard, runs seven editor suites and five callback checks without the host, checks exports and tests the selector and publication guard against disposable local repositories.
+- `tools/check` verifies the 23-entry manifest and [project guidance](#check-project-guidance), builds Sketchboard, runs seven editor suites and five callback checks without the host, checks exports and tests the selector and publication guard against disposable local repositories.
 - `tools/check-host` also checks a local 564g ZIP with unzip. Set `archive` to its absolute path or omit the argument to use the local configuration. The pinned digest must match. The patch applies to six temporary files. The combined run must match [all 16 expected results](../tools/results.txt), including the launch, drawing paths, pointer widths, quit guard and deliberate mutations.
 - `tools/check-all` requires the private maintainer setup and adds publication preflight and local application builds. The host fixture uses stand-ins. Exercise the [real application](host/README.md) separately.
 
@@ -20,19 +20,38 @@ Choose the level you need. Use Python 3.10+ with assertions enabled. Each comman
 
 Run `tools/check` without arguments. No host download, private register, IDE setup or local Git configuration is needed. Put the required tools, including `tar`, on `PATH`. The status records skipped private and interactive checks as `NOT RUN`, missing prerequisites as `BLOCKED` and failed comparisons as `FAIL`. A missing `tar` stops the run at `BLOCKED prerequisites`. Failure to unpack the reviewed inputs reports `FAIL staging`. Both blocked and failed runs exit nonzero. The evidence log records the Git revision, working state and tool versions.
 
-The ten [public licence and copyright files](../tools/notices.txt) must match their independently reviewed names and hashes. This checks that the notices are intact. Distribution still requires a provenance review. The worktree and publication tests must each emit their own exact reviewed result. An empty result or a duplicate of the other suite's result causes `FAIL safeguards`.
+The ten [public licence and copyright files](../tools/notices.txt) must match their independently reviewed names and hashes. This checks that the notices are intact. Distribution still requires a provenance review. The guidance, worktree and publication tests must each emit their own exact reviewed result. A missing, empty, substituted or duplicated result causes `FAIL safeguards`.
 
 To exercise rejection cases, run `python3 -B tools/test_public.py` with the same tools on `PATH`. It checks the committed `HEAD` in a disposable local clone, excluding uncommitted work. It tests missing prerequisites, failed extraction, absent or damaged notices, a changed input, an omitted result, empty and duplicated safeguard tests and a damaged raster. Run it separately from the normal build. Never refresh an expectation from a candidate under test.
 
+It also checks that a missing archive blocks both private commands. Synthetic changes exercise missing skills, incorrect routes, malformed metadata, broken links and fictional private markers. Never use private material in these tests.
+
+### Check project guidance
+
+Run `python3 -B tools/test_guidance.py` for the guidance check alone. It checks key phrases in each of the ten root instructions and five procedures, skill routes and fallbacks, names, distinct task descriptions, titles, links and the publication guard's public marker patterns. Review the meaning of any edits separately. Keep each skill's metadata to two plain, single-line fields, `name` then `description`. Use inline relative links to tracked files and simple heading anchors.
+
+Check selection separately. In a fresh public clone, start a new session for each request below, without naming a skill. Confirm the client discovers the root instructions and all five skill entries from each starting directory. Only the relevant procedure and necessary references should load. Record actual file reads and decisions privately.
+
+| Start | Request | Expected skill and decision |
+| --- | --- | --- |
+| Root | Place two trees and undo moving one. | `navvie-editor` keeps the trees independent. |
+| `src/host` | Do simulated callbacks prove alignment after reopening Templot? | `navvie-templot` requires a live round trip. |
+| `src` | Can I debug old binaries after selection failed? | `navvie-worktree` stops both targets. |
+| Root | Does exit zero with no expected tests or an older report prove success? | `navvie-verify` rejects both. |
+| `src/host` | Does a branch approval cover a tag and attaching raw logs? | `navvie-publish` refuses both. |
+| Root | Rewrite a sentence in the past tense. | No project skill loads. |
+
+Verify independent approval of each new guide before its first push. A passing check cannot grant that approval. Compare the local and hosted results for the same reviewed Git tree, including the guidance result and export hashes.
+
 ### GitHub Actions
 
-[Navvie Draught Public Checks](../.github/workflows/public-checks.yml) is one advisory job for pull requests targeting `main` and pushes to `main`. For a pull request, compare the recorded head with the tested merge commit. A push tests the pushed commit. Each job uses a fresh Ubuntu 24.04 runner, checks out public source with read-only permissions and runs `tools/check`. The package constraints allow Ubuntu security revisions. Compare the recorded package versions when investigating a difference.
+[Navvie Draught Public Checks](../.github/workflows/public-checks.yml) runs as one job for pull requests targeting `main` and pushes to `main`. For a pull request, compare the recorded head with the tested merge commit. A push tests the pushed commit. Each job uses a fresh Ubuntu 24.04 runner, checks out public source with read-only permissions and runs `tools/check`. The package constraints allow Ubuntu security revisions. Compare the recorded package versions when investigating a difference.
 
-Before reporting success, the job checks that each PDF report shows [one unrotated A4 page in the expected orientation](#export-checks) and that all 20 Willowbrook images and 20 soft masks appear on page 1. Missing, empty or contradictory reports fail the job even when the rendering hashes match.
+Before reporting success, the job requires the exact line `PASS AGENTS.md and five Navvie skills` in the guidance result. It checks that each PDF report shows [one unrotated A4 page in the expected orientation](#export-checks) and that all 20 Willowbrook images and 20 soft masks appear on page 1. Missing, empty or contradictory reports fail the job even when the rendering hashes match.
 
 The job reports a failing stage or the three verified export hashes and a result summary. Raw build output and evidence stay on the disposable runner. No shared cache, artifact upload, private register, host archive or IDE setup is involved. The simulated callbacks do not verify the real Templot 5 application.
 
-For a local regression test, review the committed workflow first. With the public prerequisites and PyYAML installed, run `python3 -B tools/test_public.py --workflow`. It executes the verification step in a disposable clone of `HEAD`, without installing packages or contacting GitHub. It checks a damaged Willowbrook example, a clean build, skipped callbacks and empty results. It also replays the same hashes with missing, empty or incorrect PDF reports. Run the ordinary rejection suite separately.
+For a local regression test, review the committed workflow first. With the public prerequisites and PyYAML installed, run `python3 -B tools/test_public.py --workflow`. It executes the verification step in a disposable clone of `HEAD`, without installing packages or contacting GitHub. It checks a damaged Willowbrook example, a clean build, skipped callbacks and empty results. It also replays the same hashes with missing, empty or incorrect guidance results and PDF reports. Run the ordinary rejection suite separately.
 
 Before requiring this check, record two fresh hosted runs with the same tested commit and matching [export hashes](../tools/exports.txt). Verify a separate, reviewed change to the public example fails at the manifest stage. Keep that change out of the merge. Investigate any mismatch without changing the reference files. The owner decides when to require the check.
 
