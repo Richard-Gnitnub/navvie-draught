@@ -26,6 +26,25 @@ To exercise rejection cases, run `python3 -B tools/test_public.py` with the same
 
 It also checks that a missing archive blocks both private commands. Synthetic changes exercise missing skills, incorrect routes, malformed metadata, broken links and fictional private markers. Never use private material in these tests.
 
+### Recover a verification run
+
+Keep the original `Record SHA-256` from the command output in a separate trusted private record with the revision and exit code. The private run directory holds `record.json`, reports and any application receipts. The record ties the source root, branch, commit, tree, local edits, reference hashes, tool versions and outcome to the retained files, their sizes and SHA-256 hashes. The `scratch` file identifies the working directory as soon as it is created. Even a failed extraction can leave useful files there.
+
+Before an authorised move preserve the entire run directory and its scratch directory. For a full build also preserve both executables under their original paths relative to the IDE root. Keep the original receipts unchanged. Record each old and new location privately. Never commit or upload these records.
+
+From a trusted checkout verify the original run or a preserved copy. Supply absolute paths. Use the original digest recorded at capture, never a new value calculated from the copy under review.
+
+```sh
+python3 -B tools/evidence.py verify "$run" "$digest"
+python3 -B tools/evidence.py verify "$saved_run" "$digest" --map "$scratch" "$saved_scratch"
+```
+
+For relocated application outputs add `--map "$ide" "$saved_ide"` to the second command. Omit a mapping only when the corresponding original location still holds the recorded files. Require exit zero and the recorded passing mode and commit. A failure, missing record or missing trusted digest leaves historical verification unproven. Retain the files and investigate. Never rewrite a receipt to fix a path.
+
+Verification reads the preserved files without invoking a build or selecting a worktree. It establishes the integrity of that historical result. Check current source, toolchain, approval and review state separately before relying on it. Earlier runs without a record still require their original independent verification evidence.
+
+To test recovery, run the [local workflow replay](#github-actions). It moves a real public run and its build directory out of a disposable checkout, then verifies them after the original paths disappear. A separate fixture uses fictional binaries to test application receipts, partial builds and damaged archives. No private application files are needed.
+
 ### Check project guidance
 
 Run `python3 -B tools/test_guidance.py` for the guidance check alone. It checks key phrases in each of the ten root instructions and five procedures, skill routes and fallbacks, names, distinct task descriptions, titles, links and the publication guard's public marker patterns. Review the meaning of any edits separately. Keep each skill's metadata to two plain, single-line fields, `name` then `description`. Use inline relative links to tracked files and simple heading anchors.
