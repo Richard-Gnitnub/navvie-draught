@@ -75,7 +75,7 @@ jobs:
             grep -Fxq "Running $stage" "$run/status"
           done
           grep -Fxq 'PASS public' "$run/status"
-          for result in notices inputs worktree publication results no-host landscape portrait images exports; do
+          for result in notices inputs guidance worktree publication results no-host landscape portrait images exports; do
             test -s "$run/$result"
           done
           for page in landscape portrait; do
@@ -91,10 +91,13 @@ jobs:
                  count[$3]++
                }
                END {exit (wrong_page || count["image"] != 20 || count["smask"] != 20)}' "$run/images"
+          guidance='PASS AGENTS.md and five Navvie skills'
+          cmp -s "$run/guidance" - <<<"$guidance"
           cmp -s "$run/results" <(head -9 tools/results.txt)
           cmp -s "$run/no-host" <(tail -5 tools/results.txt)
           cmp -s "$run/exports" tools/exports.txt
           for image in paint/willowbrook portrait paint/plan; do
             grep -Ex "[a-f0-9]{64}  ${image}[.]png" "$run/exports"
           done
+          echo "$guidance"
           echo 'PASS public checks including 7 editor suites and 5 simulated callbacks'

@@ -69,9 +69,13 @@ pdfinfo -v
 pdfimages -v
 pdftoppm -v
 if [[ $mode != public ]]; then
+    archive=${1:-$(setting archive)}
+    if [[ ! -f "$archive" ]]; then
+        echo "Missing host archive: $archive" >&2
+        exit 2
+    fi
+    archive=$(realpath -e "$archive")
     command -v unzip
-    archive=$(realpath -e "${1:-$(setting archive)}")
-    test -f "$archive"
     sha256sum "$archive"
 fi
 if [[ $mode == all ]]; then
@@ -112,6 +116,7 @@ check_safeguard() {
 }
 
 step safeguards
+check_safeguard guidance 'PASS AGENTS.md and five Navvie skills'
 check_safeguard worktree 'PASS explicit selection, dirty task, clean main, both targets, patch drift and removal'
 check_safeguard publication 'PASS local push, tags, deletion, policy, restricted content, history and untouched receiver'
 
