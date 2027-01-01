@@ -19,6 +19,7 @@ const
     '{"kind":"polygon","stroke":"none","fill":"#0055aa","points":[[25,45],[35,45],[35,35]]},' +
     '{"kind":"text","font":"DejaVu Sans","size":18,"bold":true,"fill":"#112233",' +
     '"transform":[0,1,-1,0,70,25],"points":[[0,0]],"text":"Café\nRail"}]}';
+  DiagramPDF = 'build/paint/diagram.pdf';
   ScenePDF = 'build/paint/scene.pdf';
   PNGName = 'build/paint/willowbrook.png';
   PDFName = 'build/paint/willowbrook.pdf';
@@ -49,6 +50,39 @@ begin
     // The shear puts this line at y = x + 100 pixels. Clamping endpoints loses the offset.
     Assert((B.Canvas.Pixels[120,220] = clBlack) and (B.Canvas.Pixels[180,180] = clWhite),
       'Clipping changed a transformed diagonal');
+  finally
+    B.Free;
+    Doc.Free;
+  end;
+end;
+
+procedure CheckDiagram;
+const
+  Drawing = '{"version":1,"page":[80,60],"placement":[5,40,1],"items":[],' +
+    '"track":{"version":2,"content":"group","extent":"selected","diagram":true,' +
+    '"members":["2 (ID 9)","3 (ID 10)","4 (ID 11)"],"bounds":[0,-300,6500,1500],"sleepers":[],' +
+    '"rails":[[[0,0],[6500,0]],[[0,500],[6500,500]],[[0,1000],[6500,1000]],[[0,1500],[6500,1500]],' +
+    '[[0,200],[6500,200]],[[0,-300],[6500,-300]]]}}';
+var
+  Doc: TJSONObject;
+  B: TBitmap;
+begin
+  Doc := ParseDrawing(Drawing);
+  B := TBitmap.Create;
+  try
+    B.SetSize(800,600);
+    PaintDrawing(Doc,B.Canvas,0,0,10);
+    Assert(B.Canvas.Pixels[250,375] <> clWhite, 'First diagram missing');
+    Assert(B.Canvas.Pixels[250,275] <> clWhite, 'Second diagram missing');
+    Assert(B.Canvas.Pixels[250,325] = clWhite, 'Diagram joined separate templates');
+    ExportDrawing(Doc, DiagramPDF);
+    // Opposite winding must not erase the 0 to 2 mm overlap with the first template.
+    Assert(B.Canvas.Pixels[250,420] <> clWhite, 'Third diagram missing');
+    Assert(B.Canvas.Pixels[250,390] <> clWhite, 'Overlapping diagrams cancelled');
+    Doc.Objects['track'].Booleans['diagram'] := False;
+    PaintDrawing(Doc,B.Canvas,0,0,10);
+    Assert(B.Canvas.Pixels[250,375] = clWhite, 'Detail filled in');
+    Assert(B.Canvas.Pixels[250,350] <> clWhite, 'Detail rail missing');
   finally
     B.Free;
     Doc.Free;
@@ -133,6 +167,9 @@ begin
     Expect(375,175,255,191,191);
     Expect(100,400,255,0,0);
     Expect(340,420,0,$55,$aa);
+    Assert(RunCommand('pdftoppm',['-r','254','-png','-singlefile',DiagramPDF,'build/paint/diagram'],Log),Log);
+    PNG.LoadFromFile('build/paint/diagram.png');
+    Expect(250,390,$26,$38,$3d);
   finally
     PNG.Free;
   end;
@@ -192,6 +229,7 @@ end;
 begin
   ForceDirectories('build/paint');
   CheckProjectedPaths;
+  CheckDiagram;
   CheckScene;
   CheckRenderedPDF;
   CheckExport;

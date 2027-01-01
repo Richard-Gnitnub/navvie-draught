@@ -483,10 +483,12 @@ var
   Placement, Paths, Path, P: TJSONArray;
   Layer, I, J: Integer;
   X, Y, Scale: Double;
+  Diagram, ReverseRail: Boolean;
 begin
   SetMatrix(C, View);
   Placement := Doc.Arrays['placement'];
   Scale := Placement.Floats[2] / 100;
+  Diagram := Doc.Objects['track'].Get('diagram',False);
   Paths := Doc.Objects['track'].Arrays['sleepers'];
   for Layer := 0 to 2 do begin
     if Layer = 2 then Paths := Doc.Objects['track'].Arrays['rails'];
@@ -495,13 +497,21 @@ begin
       Path := Paths.Arrays[I];
       if ((Layer = 0) and (Path.Count = 2)) or
          ((Layer = 1) and (Path.Count > 2)) then Continue;
+      // Follow one stock rail out and the opposite rail back.
+      ReverseRail := Diagram and Odd(I);
       for J := 0 to Path.Count - 1 do begin
-        P := Path.Arrays[J];
+        if ReverseRail then P := Path.Arrays[Path.Count-1-J] else P := Path.Arrays[J];
         X := Placement.Floats[0] + P.Floats[0] * Scale;
         Y := Placement.Floats[1] - P.Floats[1] * Scale;
-        if J = 0 then C.AggMoveTo(X,Y) else C.AggLineTo(X,Y);
+        if (J = 0) and not ReverseRail then C.AggMoveTo(X,Y) else C.AggLineTo(X,Y);
       end;
-      if Layer = 0 then C.AggClosePolygon;
+      if (Layer = 0) or ReverseRail then C.AggClosePolygon;
+      if ReverseRail then begin
+        // Fill each template separately so opposite windings cannot cancel.
+        C.Brush.AggColor := Ink('#26383d', 1);
+        C.FinishPath(AGG_FillOnly);
+        C.AggResetPath;
+      end;
     end;
     case Layer of
       0: begin
@@ -513,7 +523,7 @@ begin
         C.Pen.AggColor := Ink('#b7a999', 1);
         C.FinishPath(AGG_StrokeOnly);
       end;
-      2: begin
+      2: if not Diagram then begin
         C.Pen.AggLineWidth := 0.24;
         C.Pen.AggColor := Ink('#26383d', 1);
         C.FinishPath(AGG_StrokeOnly);

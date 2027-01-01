@@ -4,32 +4,34 @@ program check_host;
 
 {$mode delphi}{$booleval on}{$assertions on}
 uses
-  {$IFDEF SB_LCL}Interfaces, Forms, Graphics, gtk2, glib2, sbwindow, sbcanvas, sbmodel,{$ENDIF}
-  SysUtils, Classes, Types, fpjson;
+  {$IFDEF SB_LCL}Interfaces, Forms, Graphics, Controls, StdCtrls, gtk2, glib2, sbwindow, sbcanvas, sbmodel,{$ENDIF}
+  SysUtils, Classes, Types, Math, fpjson;
 
 type
   Tpad_form = class({$IFDEF SB_LCL}TForm{$ELSE}TComponent{$ENDIF})
   public
     sb_show_hide_items_on_pad_menu_entry: record Checked: Boolean; end;
+    {$IFDEF SB_LCL}procedure ChooseTemplates(Data: PtrInt);{$ENDIF}
     procedure sketchboard_buttonClick(Sender: TObject);
     procedure sb_show_hide_items_on_pad_menu_entryClick(Sender: TObject);
   end;
   {$IFNDEF SB_LCL}
   ENoCalculatedTrack = class(Exception);
   TCaptureTrack = function: TJSONObject;
+  TCapturePlan = function(const Content, Extent: string; Diagram: Boolean): TJSONObject;
   TUpdateArtwork = procedure(Available: Boolean);
   sbwindow = class
-    class procedure OpenSketchboard(Owner: TComponent; Capture: TCaptureTrack; Update: TUpdateArtwork; AllowBlank: Boolean);
+    class procedure OpenSketchboard(Owner: TComponent; Capture: TCaptureTrack; Update: TUpdateArtwork; AllowBlank: Boolean; Plan: TCapturePlan);
     class function HasTrackpadArtwork: Boolean;
     class procedure SetTrackpadVisibility(Enabled: Boolean);
   end;
   {$ENDIF}
   Ttemplate = class
-    bg_copied: Boolean;
+    bg_copied, group_selected: Boolean;
     template_info: record
       keep_dims: record
         box_dims1: record
-          bgnd_code_077, fb_kludge_template_code: Integer;
+          bgnd_code_077, fb_kludge_template_code, id_number: Integer;
           align_info: record dummy_template_flag: Boolean; end;
         end;
       end;
@@ -39,11 +41,21 @@ type
       end;
     end;
   end;
+  TTestShapes = class
+    bgnd_shapes_listbox: record Items: TStringList; end;
+  end;
+  Textents = record
+    min, max: record x, y: Extended; end;
+  end;
   Tmark = record p1, p2: TPoint; code: Integer; end;
   TListData = array[0..3] of Integer;
   PListData = ^TListData;
 
 var
+  bgnd_form: TTestShapes;
+  shapeLimits: Textents;
+  draw_export_rectangle_flag: Boolean;
+  output_rectangle_x1, output_rectangle_y1, output_rectangle_x2, output_rectangle_y2: Extended;
   keeps_list: TStringList;
   calcs_done_and_valid, abandon_calcs, dummy_template, plain_track: Boolean;
   hide_current_flag: Boolean;
@@ -91,7 +103,7 @@ begin
   Result := not cancelled;
 end;
 {$ELSE}
-class procedure sbwindow.OpenSketchboard(Owner: TComponent; Capture: TCaptureTrack; Update: TUpdateArtwork; AllowBlank: Boolean);
+class procedure sbwindow.OpenSketchboard(Owner: TComponent; Capture: TCaptureTrack; Update: TUpdateArtwork; AllowBlank: Boolean; Plan: TCapturePlan);
 begin
   Assert(Owner = pad_form);
   readTrack := Capture;
@@ -129,6 +141,12 @@ function intarray_get(p: Pointer; i: Integer): Integer;
 begin
   Assert((i >= 0) and (i <= intarray_max(p)));
   Result := PListData(p)^[i+1];
+end;
+
+function get_fit_all_shapes_size_mm(trackpadOnly, outputOnly: Boolean): Textents;
+begin
+  Assert(not trackpadOnly and outputOnly);
+  Result := shapeLimits;
 end;
 
 {$I open_sketchboard.inc}
@@ -222,6 +240,330 @@ const
   both = '[[[-100,-300],[180,70],[420,200]],[[-300,-100],[70,180],[200,420]],[[-100,934],[180,1304]]]';
   allTimbers = '[[[10,30],[10,80],[20,80],[20,30]],[[3,1238],[3,1242],[5,1242],[5,1238]]]';
 
+{$IFDEF SB_LCL}
+const
+  ApplyGroup = 0;
+  CancelDiagram = 1;
+  AcceptDetail = 2;
+
+procedure Tpad_form.ChooseTemplates(Data: PtrInt);
+var
+  dialog: TForm;
+  contents, frame, mode: TComboBox;
+  apply, detail: TButton;
+begin
+  dialog := FindComponent('OpenSketchboardForm').FindComponent('TemplateSelection') as TForm;
+  Assert(Assigned(dialog), 'Missing selection dialog');
+  contents := dialog.FindComponent('Templates') as TComboBox;
+  frame := dialog.FindComponent('FitTo') as TComboBox;
+  if Data<>ApplyGroup then begin
+    mode := dialog.FindComponent('Mode') as TComboBox;
+    apply := dialog.FindComponent('ApplyPlan') as TButton;
+    contents.ItemIndex := contents.Items.IndexOf('Control only');
+    frame.ItemIndex := frame.Items.IndexOf('Control only');
+    mode.ItemIndex := mode.Items.IndexOf('Diagram');
+    mode.OnChange(mode);
+    Assert(not apply.Enabled, 'Control in diagram mode cannot be applied');
+    Assert(Pos('Detail',(dialog.FindComponent('Summary') as TMemo).Text)>0);
+    detail := dialog.FindComponent('UseDetail') as TButton;
+    Assert(Assigned(detail), 'Offer detail or cancellation');
+    Assert(detail.Visible);
+    if Data=CancelDiagram then begin
+      (dialog.CancelControl as TButton).Click;
+      Exit;
+    end;
+    detail.Click;
+    Assert((mode.Text='Detail') and apply.Enabled);
+    Assert(Pos('Control',(dialog.FindComponent('Summary') as TMemo).Text)>0);
+    apply.Click;
+    Exit;
+  end;
+  contents.ItemIndex := contents.Items.IndexOf('Template group');
+  frame.ItemIndex := frame.Items.IndexOf('All backgrounds');
+  contents.OnChange(contents);
+  with dialog.FindComponent('Summary') as TMemo do begin
+    Assert((Pos('ID 41',Text)>0) and (Pos('ID 43',Text)>0) and (Pos('ID 42',Text)=0), Text);
+    Assert(Pos('62 mm',Text)>0, 'Frame limits missing from preview');
+  end;
+  (dialog.FindComponent('ApplyPlan') as TButton).Click;
+end;
+
+procedure CheckGroupWindow;
+var
+  editorForm: TSketchboardForm;
+  artwork, placement, before: string;
+  button: TButton;
+  i, j: Integer;
+  explained: Boolean;
+begin
+  pad_form.sketchboard_buttonClick(nil);
+  editorForm := pad_form.FindComponent('OpenSketchboardForm') as TSketchboardForm;
+  artwork := editorForm.Editor.Doc.Arrays['items'].AsJSON;
+  button := nil;
+  for i := 0 to editorForm.ComponentCount-1 do
+    if editorForm.Components[i].FindComponent('ChooseTemplates') <> nil then
+      button := editorForm.Components[i].FindComponent('ChooseTemplates') as TButton;
+  Assert(Assigned(button), 'Templates button missing from the linked editor');
+  Assert(button.Visible);
+  Application.QueueAsyncCall(pad_form.ChooseTemplates,ApplyGroup);
+  button.Click;
+  with editorForm.Editor.Doc do begin
+    Assert(Objects['track'].Strings['content']='group');
+    Assert(Objects['track'].Arrays['rails'].Count=2);
+    Assert(Abs(Arrays['placement'].Floats[2] - (Arrays['page'].Floats[0]-30)/100)<1e-8);
+    Assert(Arrays['items'].AsJSON=artwork);
+  end;
+  Assert(keeps_list.Count=3);
+  // This fit is height-limited by the unselected middle template's 62 mm frame.
+  editorForm.Editor.Reframe(270,100);
+  Assert(Abs(editorForm.Editor.Doc.Arrays['placement'].Floats[2]*62-80)<0.001,
+    'Fit drawing to paper forgot the chosen model extent: ' + editorForm.Editor.Doc.Arrays['placement'].AsJSON);
+  editorForm.Editor.Undo;
+  placement := editorForm.Editor.Doc.Arrays['placement'].AsJSON;
+  Ttemplate(keeps_list.Objects[0]).group_selected := False;
+  editorForm.UpdateTrack;
+  with editorForm.Editor.Doc do begin
+    Assert(Objects['track'].Arrays['rails'].Count=1, 'Refresh silently included all templates');
+    Assert(Objects['track'].Arrays['members'].Strings[0]='3 (ID 43)');
+    Assert((Arrays['placement'].AsJSON=placement) and (Arrays['items'].AsJSON=artwork));
+  end;
+  before := editorForm.Editor.Doc.AsJSON;
+  Ttemplate(keeps_list.Objects[2]).group_selected := False;
+  editorForm.UpdateTrack;
+  Assert(editorForm.Editor.Doc.AsJSON=before, 'An empty template group replaced the plan');
+  explained := False;
+  for i := 0 to editorForm.ComponentCount-1 do
+    for j := 0 to editorForm.Components[i].ComponentCount-1 do
+      if editorForm.Components[i].Components[j] is TLabel then
+        with TLabel(editorForm.Components[i].Components[j]) do
+          if Visible and (Pos('template group',Caption)>0) and (Pos('Select',Caption)>0) then
+            explained := True;
+  Assert(explained, 'Missing template group needs a visible recovery action');
+  Ttemplate(keeps_list.Objects[2]).group_selected := True;
+  Ttemplate(keeps_list.Objects[0]).group_selected := True;
+  Application.QueueAsyncCall(pad_form.ChooseTemplates,CancelDiagram);
+  button.Click;
+  Assert(editorForm.Editor.Doc.AsJSON=before, 'Cancelled choice changed the plan');
+  Application.QueueAsyncCall(pad_form.ChooseTemplates,AcceptDetail);
+  button.Click;
+  with editorForm.Editor.Doc.Objects['track'] do begin
+    Assert(not Booleans['diagram'] and (Strings['content']='control'));
+    Assert(Arrays['members'].FormatJSON(AsCompressedJSON)='["Control"]');
+    Assert(Arrays['rails'].Count=1);
+  end;
+  Assert(keeps_list.Count=3);
+  editorForm.Editor.Undo;
+  Assert(editorForm.Editor.Doc.AsJSON=before, 'Selection undo lost the previous frame');
+end;
+{$ENDIF}
+
+procedure CheckSelection;
+var
+  templates: array[0..2] of Ttemplate;
+  stations: TListData = (2,0,5000,10000);
+  rows: array[0..2] of TListData =
+    ((2,0,100,0), (2,6000,6200,6000), (2,2000,2300,2000));
+  i: Integer;
+  // Chords using a 3:4:5 triangle. The sagitta is one fifth of each radius.
+  farSide: TListData = (2,1200,1300,1200);
+  edge: array[0..4] of TListData =
+    ((2,10,20,0),(2,6000,8000,0),(2,10,20,0),(2,8000,6000,0),(2,293,0,0));
+  oldX: TListData = (2,0,217800,435600);
+  oldY: TListData = (2,0,72600,0);
+  newX: TListData = (2,0,120000,240000);
+  newY: TListData = (2,-1234,38766,-1234);
+  plan: TJSONObject;
+  {$IFDEF SB_LCL}x1, y1, x2, y2: Double;{$ENDIF}
+
+  procedure Refuse(const content, extent, reason: string; diagram: Boolean = False);
+  begin
+    try
+      CapturePlan(content, extent, diagram).Free;
+    except
+      on e: Exception do begin
+        Assert(Pos(reason, e.Message) > 0, e.Message);
+        Exit;
+      end;
+    end;
+    Assert(False, 'Missing refusal: ' + reason);
+  end;
+
+begin
+  keeps_list.Clear;
+  for i := 0 to 2 do begin
+    templates[i] := Ttemplate.Create;
+    with templates[i] do begin
+      bg_copied := True;
+      group_selected := i <> 1;
+      template_info.keep_dims.box_dims1.bgnd_code_077 := 1;
+      template_info.keep_dims.box_dims1.id_number := 41 + i;
+      template_info.bgnd_keep.list_bgnd_rails[0,0] := @stations;
+      template_info.bgnd_keep.list_bgnd_rails[0,1] := @rows[i];
+    end;
+    keeps_list.AddObject('Branch', templates[i]);
+  end;
+  try
+    xy_p[0,0] := @newX; xy_p[0,1] := @newY;
+    nlmax_array[0] := 2;
+    plan := CapturePlan('group', 'selected', False);
+    try
+      Assert(plan.Arrays['members'].FormatJSON(AsCompressedJSON) =
+        '["1 (ID 41)","3 (ID 43)"]', 'Group membership');
+      Assert(plan.Arrays['rails'].FormatJSON(AsCompressedJSON) =
+        '[[[0,0],[5000,100],[10000,0]],[[0,2000],[5000,2300],[10000,2000]]]', 'Group geometry');
+    finally
+      plan.Free;
+    end;
+    plan := CapturePlan('group', 'background', False);
+    try
+      Assert(plan.Arrays['rails'].Count = 2, 'A wider frame added a template');
+      Assert(plan.Arrays['bounds'].FormatJSON(AsCompressedJSON) = '[0,0,10000,6200]', 'All background frame');
+    finally
+      plan.Free;
+    end;
+    bgnd_form := TTestShapes.Create;
+    bgnd_form.bgnd_shapes_listbox.Items := TStringList.Create;
+    try
+      Refuse('group', 'shapes', 'shapes');
+      bgnd_form.bgnd_shapes_listbox.Items.Add('Layout edge');
+      shapeLimits.min.x := -12.34; shapeLimits.max.x := 78;
+      shapeLimits.min.y := -5; shapeLimits.max.y := 102.03;
+      plan := CapturePlan('group', 'shapes', False);
+      try
+        Assert(plan.Arrays['bounds'].FormatJSON(AsCompressedJSON) = '[-1234,-500,7800,10203]');
+        Assert(plan.Arrays['members'].Count = 2);
+      finally
+        plan.Free;
+      end;
+      shapeLimits.min.x := 1000;
+      Refuse('group', 'shapes', 'shapes');
+    finally
+      bgnd_form.bgnd_shapes_listbox.Items.Free;
+      FreeAndNil(bgnd_form);
+    end;
+    Refuse('background', 'boundary', 'boundary');
+    draw_export_rectangle_flag := True;
+    output_rectangle_x1 := 200; output_rectangle_x2 := -2;
+    output_rectangle_y1 := 30; output_rectangle_y2 := -10;
+    plan := CapturePlan('background', 'boundary', False);
+    try
+      Assert(plan.Arrays['members'].Count = 3);
+      Assert(plan.Arrays['bounds'].FormatJSON(AsCompressedJSON) = '[-200,-1000,20000,3000]');
+    finally
+      plan.Free;
+    end;
+    output_rectangle_x1 := -2;
+    Refuse('background', 'boundary', 'boundary');
+    draw_export_rectangle_flag := False;
+    Refuse('group', 'selected', 'stock rails', True);
+    for i := 0 to 2 do with templates[i].template_info.bgnd_keep do begin
+      list_bgnd_rails[3,0] := @stations;
+      list_bgnd_rails[3,1] := @farSide;
+    end;
+    for i := 0 to 4 do templates[1].template_info.bgnd_keep.list_bgnd_marks[i] := @edge[i];
+    plan := CapturePlan('group', 'background', True);
+    try
+      Assert(plan.Arrays['bounds'].FormatJSON(AsCompressedJSON) = '[0,0,10000,8000]');
+      Assert(plan.Arrays['rails'].Count = 4);
+    finally
+      plan.Free;
+    end;
+    plan := CapturePlan('background', 'background', True);
+    try
+      Assert(plan.Arrays['bounds'].FormatJSON(AsCompressedJSON) = '[0,0,10000,8000]',
+        'Drawing all templates changed the same background frame');
+      Assert((plan.Arrays['rails'].Count = 6) and (plan.Arrays['sleepers'].Count = 0));
+      // The omitted timber still sets the top of the diagram frame.
+      {$IFDEF SB_LCL}CheckTrack(plan,x1,y1,x2,y2);{$ENDIF}
+    finally
+      plan.Free;
+    end;
+    for i := 0 to 4 do templates[1].template_info.bgnd_keep.list_bgnd_marks[i] := nil;
+    plan := CapturePlan('group', 'selected', True);
+    try
+      Assert(plan.Booleans['diagram'] and (plan.Strings['content'] = 'group'));
+      Assert((plan.Strings['extent'] = 'selected') and (plan.Arrays['members'].Count = 2));
+      Assert((plan.Arrays['rails'].Count = 4) and (plan.Arrays['sleepers'].Count = 0));
+    finally
+      plan.Free;
+    end;
+    for i := 0 to 2 do with templates[i].template_info.bgnd_keep do begin
+      list_bgnd_rails[3,0] := nil;
+      list_bgnd_rails[3,1] := nil;
+    end;
+    // A partial template can contribute only timbers to a detail drawing.
+    with templates[2].template_info.bgnd_keep do begin
+      list_bgnd_rails[0,0] := nil;
+      list_bgnd_rails[0,1] := nil;
+      for i := 0 to 4 do list_bgnd_marks[i] := @edge[i];
+      plan := CapturePlan('group', 'selected', False);
+      try
+        Assert((plan.Arrays['rails'].Count = 1) and (plan.Arrays['sleepers'].Count = 1));
+        Assert(plan.Arrays['members'].FormatJSON(AsCompressedJSON) = '["1 (ID 41)","3 (ID 43)"]',
+          'Timber-only member missing');
+        {$IFDEF SB_LCL}CheckTrack(plan,x1,y1,x2,y2);{$ENDIF}
+      finally
+        plan.Free;
+      end;
+      for i := 0 to 4 do list_bgnd_marks[i] := nil;
+      list_bgnd_rails[0,0] := @stations;
+      list_bgnd_rails[0,1] := @rows[2];
+    end;
+    {$IFDEF SB_LCL}CheckGroupWindow;{$ENDIF}
+    templates[0].group_selected := False;
+    templates[2].group_selected := False;
+    Refuse('group', 'background', 'group');
+    Refuse('background', 'group', 'group');
+    Assert(keeps_list.Count = 3);
+    keeps_list.Delete(2);
+    keeps_list.Delete(1);
+    with templates[0].template_info.bgnd_keep do begin
+      list_bgnd_rails[0,0] := @oldX;
+      list_bgnd_rails[0,1] := @oldY;
+    end;
+    plan := CapturePlan('control', 'background', False);
+    try
+      Assert(plan.Arrays['members'].FormatJSON(AsCompressedJSON) = '["Control"]');
+      Assert(plan.Arrays['rails'].Count = 1);
+      Assert(plan.Arrays['bounds'].FormatJSON(AsCompressedJSON) = '[0,0,435600,72600]');
+    finally
+      plan.Free;
+    end;
+    hide_current_flag := True;
+    Refuse('combined', 'selected', 'control');
+    hide_current_flag := False;
+    Refuse('control', 'selected', 'Detail', True);
+    plan := CapturePlan('combined', 'control', False);
+    try
+      Assert(plan.Arrays['members'].FormatJSON(AsCompressedJSON) = '["1 (ID 41)","Control"]');
+      Assert(plan.Arrays['rails'].FormatJSON(AsCompressedJSON) =
+        '[[[0,0],[217800,72600],[435600,0]],[[0,0],[120000,40000],[240000,0]]]', 'Curve composition');
+      Assert(plan.Arrays['bounds'].FormatJSON(AsCompressedJSON) = '[0,0,240000,40000]');
+      Assert(keeps_list.Count = 1);
+    finally
+      plan.Free;
+    end;
+    keeps_list.Clear;
+    Refuse('background', 'selected', 'storage');
+    Refuse('control', 'background', 'storage');
+    hide_current_flag := True;
+    Refuse('control', 'selected', 'control');
+    hide_current_flag := False;
+    plan := CapturePlan('combined', 'control', False);
+    try
+      Assert(plan.Arrays['members'].FormatJSON(AsCompressedJSON) = '["Control"]');
+      Assert(plan.Arrays['rails'].FormatJSON(AsCompressedJSON) = '[[[0,0],[120000,40000],[240000,0]]]');
+      Assert(keeps_list.Count = 0, 'Capture stored the control');
+    finally
+      plan.Free;
+    end;
+  finally
+    xy_p[0,0] := nil; xy_p[0,1] := nil;
+    keeps_list.Clear;
+    for i := 0 to 2 do templates[i].Free;
+  end;
+end;
+
 procedure VerifyTrack(snapshot: TJSONObject; const expectedRails, expectedTimbers: string);
 begin
   Assert(snapshot.Count = 3);
@@ -249,6 +591,25 @@ var
   shiftedY: TListData = (2,-1534,-1164,-1034);
   snapshot: TJSONObject;
 
+  procedure CheckPlan(const content, expectedMembers: string);
+  {$IFDEF SB_LCL}
+  var
+    x1, y1, x2, y2: Double;
+  {$ENDIF}
+  begin
+    snapshot := CapturePlan(content, 'background', False);
+    try
+      Assert(snapshot.Arrays['members'].FormatJSON(AsCompressedJSON) = expectedMembers,
+        'Control copy membership');
+      Assert(snapshot.Arrays['rails'].FormatJSON(AsCompressedJSON) = '[[[-100,-300],[180,70],[420,200]]]');
+      Assert(snapshot.Arrays['sleepers'].FormatJSON(AsCompressedJSON) = '[[[10,30],[10,80],[20,80],[20,30]]]');
+      Assert(snapshot.Arrays['bounds'].FormatJSON(AsCompressedJSON) = '[-100,-300,420,200]');
+      {$IFDEF SB_LCL}CheckTrack(snapshot,x1,y1,x2,y2);{$ENDIF}
+    finally
+      snapshot.Free;
+    end;
+  end;
+
   procedure CheckCount(Count: Integer);
   begin
     snapshot := CaptureTrack;
@@ -262,6 +623,7 @@ var
 
 begin
   bg.template_info.keep_dims.box_dims1.align_info.dummy_template_flag := False;
+  bg.template_info.keep_dims.box_dims1.id_number := 41;
   bg.template_info.bgnd_keep.list_bgnd_rails[29,0] := nil;
   bg.template_info.bgnd_keep.list_bgnd_rails[29,1] := nil;
   keeps_list.AddObject('station', bg);
@@ -271,6 +633,9 @@ begin
   marks_list[0].p1 := Point(10,-1204); marks_list[0].p2 := Point(10,-1154);
   marks_list[1].p1 := Point(20,-1154); marks_list[1].p2 := Point(20,-1204);
   CheckCount(1);
+  // Suppress the exact copy only when its stored counterpart is drawn.
+  CheckPlan('combined', '["1 (ID 41)"]');
+  CheckPlan('control', '["Control"]');
   Inc(marks_list[1].p2.X);
   CheckCount(2); // A single changed corner keeps the entire control.
   Dec(marks_list[1].p2.X);
@@ -466,6 +831,7 @@ begin
       current.Free;
     end;
     VerifyControlCopy(bg);
+    CheckSelection;
   finally
     original.Free;
     bg.Free;

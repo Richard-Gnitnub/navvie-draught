@@ -18,6 +18,8 @@ type
   end;
 
 const
+  PlanContents: array[0..3] of string = ('background','group','control','combined');
+  PlanExtents: array[0..5] of string = ('selected','background','group','control','shapes','boundary');
   MaxDrawing = 64 * 1024 * 1024;
   MaxItems = 10000;
   UsualPageWidth = 260;
@@ -34,8 +36,9 @@ procedure CheckPage(W,H: Double);
 procedure CheckPaper(Paper: TJSONObject);
 function PaperSettings(Doc: TJSONObject): TJSONObject;
 procedure CheckPlacement(X,Y,Scale: Double);
+procedure CheckTrack(Track: TJSONObject; out Left, Bottom, Right, Top: Double);
 function NewDrawing(W: Integer = UsualPageWidth; H: Integer = UsualPageHeight): TJSONObject;
-procedure RefreshTrack(Doc, Track: TJSONObject);
+procedure RefreshTrack(Doc, Track: TJSONObject; Refit: Boolean = False);
 function LoadDrawing(const FileName: string): TJSONObject;
 function ParseDrawing(const Data: string): TJSONObject;
 procedure SaveDrawing(Doc: TJSONObject; const FileName: string);
@@ -48,7 +51,7 @@ procedure AtomicWrite(const FileName: string; Data: TStream);
 implementation
 
 uses {$IFDEF WINDOWS}Windows,{$ENDIF}
-  SysUtils, Math, base64, jsonparser, jsonscanner, LazUTF8, FPReadJPEG,
+  SysUtils, Math, StrUtils, base64, jsonparser, jsonscanner, LazUTF8, FPReadJPEG,
   XMLUtils, XMLReader, XMLTextReader;
 
 const
@@ -103,10 +106,102 @@ begin
   Result := Numeric(V, -2147483647, 2147483647) and (TJSONNumber(V).NumberType <> ntFloat);
 end;
 
-procedure CheckVersion(Obj: TJSONObject; Fields: Integer);
+procedure CheckVersion(Obj: TJSONObject; Fields: Integer; Version: Integer = 1);
 begin
   Require((Obj <> nil) and (Obj.Count = Fields) and Whole(Obj.Find('version')) and
-    (Obj.Integers['version'] = 1), 'Unsupported format or version.');
+    (Obj.Integers['version'] = Version), 'Unsupported format or version.');
+end;
+
+procedure CheckPlanFrame(Track: TJSONObject; Diagram: Boolean; var Left, Bottom, Right, Top: Double);
+var
+  Content, Extent: string;
+  Members, Bounds, Rails: TJSONArray;
+  BackgroundOnly, HasControl, SameTemplates, FitSubset: Boolean;
+  I, First, Last: Integer;
+
+  function Fits(Rail: TJSONArray): Boolean;
+  var
+    J: Integer;
+    Point: TJSONArray;
+  begin
+    for J := 0 to Rail.Count-1 do begin
+      Point := Rail.Arrays[J];
+      if not (InRange(Point.Floats[0],Left,Right) and InRange(Point.Floats[1],Bottom,Top)) then Exit(False);
+    end;
+    Result := True;
+  end;
+
+begin
+  Content := Track.Get('content','');
+  Extent := Track.Get('extent','');
+  Require((IndexStr(Content,PlanContents) >= 0) and (IndexStr(Extent,PlanExtents) >= 0) and
+    (Track.Find('diagram') is TJSONBoolean), 'Invalid template selection.');
+  BackgroundOnly := (Content = 'background') or (Content = 'group');
+  Members := Track.Arrays['members'];
+  Require(InRange(Members.Count,1,Track.Arrays['rails'].Count + Track.Arrays['sleepers'].Count),
+    'Invalid template count.');
+  for I := 0 to Members.Count-1 do begin
+    Require((Members[I] is TJSONString) and InRange(Length(Members.Strings[I]),1,64), 'Invalid template identity.');
+    if Members.Strings[I] = 'Control' then
+      Require(not BackgroundOnly and (I = Members.Count-1), 'Unexpected control template.');
+  end;
+  HasControl := Members.Strings[Members.Count-1] = 'Control';
+  if Content = 'control' then
+    Require((Members.Count = 1) and HasControl, 'Expected only the control template.');
+  if Diagram then
+    Require(BackgroundOnly and (Track.Arrays['rails'].Count = 2*Members.Count) and
+      (Track.Arrays['sleepers'].Count = 0), 'Invalid diagram.');
+
+  Bounds := Track.Arrays['bounds'];
+  Require((Bounds.Count = 4) and Whole(Bounds[0]) and Whole(Bounds[1]) and Whole(Bounds[2]) and Whole(Bounds[3]),
+    'Invalid model extent.');
+  SameTemplates := (Extent = 'selected') or (Extent = Content);
+  FitSubset := (Content = 'background') and (Extent = 'group');
+  if Content = 'combined' then begin
+    FitSubset := IndexStr(Extent,['background','group','control']) >= 0;
+    // An exact control copy is suppressed. Withdrawal can leave only the control.
+    if not HasControl then
+      SameTemplates := SameTemplates or (Extent = 'background')
+    else if Members.Count = 1 then
+      Require((Extent <> 'background') and (Extent <> 'group'), 'No stored template for this extent.');
+  end;
+  if FitSubset and (Members.Count = 1) then SameTemplates := True;
+
+  // The same set must fit in both directions, except for geometry omitted by diagrams.
+  if SameTemplates or ((Content = 'group') and (Extent = 'background')) then
+    Require((Bounds.Floats[0] <= Left) and (Bounds.Floats[1] <= Bottom) and
+      (Bounds.Floats[2] >= Right) and (Bounds.Floats[3] >= Top), 'Model extent excludes drawn geometry.');
+  if not Diagram and (SameTemplates or FitSubset) then
+    Require((Bounds.Floats[0] >= Left) and (Bounds.Floats[1] >= Bottom) and
+      (Bounds.Floats[2] <= Right) and (Bounds.Floats[3] <= Top), 'Model extent exceeds drawn geometry.');
+  Left := Bounds.Floats[0]; Bottom := Bounds.Floats[1]; Right := Bounds.Floats[2]; Top := Bounds.Floats[3];
+  if FitSubset and not SameTemplates then begin
+    // Capture emits stored rails first and an unsuppressed control last.
+    Rails := Track.Arrays['rails'];
+    First := 0;
+    Last := Rails.Count-1;
+    if HasControl then begin
+      if Extent = 'control' then First := Last
+      else if Extent = 'background' then begin
+        Require(Last > First, 'No stored rail for the background extent.');
+        Last := First;
+      end else Dec(Last);
+    end;
+    // Version 2 has no per-path IDs. Require a complete rail or diagram pair.
+    while First <= Last do begin
+      if Diagram then begin
+        if Fits(Rails.Arrays[First]) and Fits(Rails.Arrays[First+1]) then Break;
+        Inc(First,2);
+      end else begin
+        if Fits(Rails.Arrays[First]) then Break;
+        Inc(First);
+      end;
+    end;
+    Require(First <= Last, 'Model extent excludes the fitted rails.');
+  end;
+  if (Extent = 'boundary') or (Extent = 'shapes') then
+    Require((Left<Right) and (Bottom<Top), 'Model rectangle needs width and height.');
+  Require((Left<=Right) and (Bottom<=Top) and ((Left<Right) or (Bottom<Top)), 'Empty model extent.');
 end;
 
 procedure CheckTrack(Track: TJSONObject; out Left, Bottom, Right, Top: Double);
@@ -114,9 +209,12 @@ var
   Paths, Line, P: TJSONArray;
   Layer, I, J, Count: Integer;
   X, Y: Double;
-  Usable: Boolean;
+  Usable, Diagram: Boolean;
 begin
-  CheckVersion(Track, 3);
+  if (Track <> nil) and (Track.Get('version',0) = 2) then
+    CheckVersion(Track,8,2)
+  else CheckVersion(Track,3);
+  Diagram := Track.Get('diagram',False);
   Count := 0;
   Usable := False;
   Left := MaxDouble; Bottom := MaxDouble;
@@ -125,6 +223,7 @@ begin
     if Layer = 0 then Paths := Track.Arrays['rails']
     else Paths := Track.Arrays['sleepers'];
     for I := 0 to Paths.Count - 1 do begin
+      if Diagram then Usable := False;
       Line := Paths.Arrays[I];
       Inc(Count, Line.Count);
       Require((Line.Count >= 2) and (Count <= 1000000), 'Incomplete or oversized track path.');
@@ -138,12 +237,14 @@ begin
         Left := Min(Left, X); Bottom := Min(Bottom, Y);
         Right := Max(Right, X); Top := Max(Top, Y);
       end;
+      if Diagram then Require(Usable, 'Diagram needs two usable stock rails per template.');
     end;
   end;
   Require(Usable, 'Track contains no usable rails.');
+  if Track.Integers['version'] = 2 then CheckPlanFrame(Track,Diagram,Left,Bottom,Right,Top);
 end;
 
-procedure RefreshTrack(Doc, Track: TJSONObject);
+procedure RefreshTrack(Doc, Track: TJSONObject; Refit: Boolean);
 var
   X1, Y1, X2, Y2, W, H, Scale: Double;
   NewPlace: TJSONArray;
@@ -152,8 +253,8 @@ begin
   CheckTrack(Track, X1, Y1, X2, Y2);
   Snapshot := Track.Clone as TJSONObject;
   try
-    // Only the first capture fits the drawing. A revised plan keeps the same origin.
-    if Doc.Nulls['track'] then begin
+    // Refresh preserves registration. Only a first capture or explicit fit moves the origin.
+    if Refit or Doc.Nulls['track'] then begin
       W := Doc.Arrays['page'].Floats[0]; H := Doc.Arrays['page'].Floats[1];
       Scale := Min(100.0, Min(100 * Max(W-30, W/2) / Max(1.0, X2-X1),
                               100 * Max(H-30, H/2) / Max(1.0, Y2-Y1)));
