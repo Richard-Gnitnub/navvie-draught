@@ -229,6 +229,7 @@ if [[ $mode == all ]]; then
         test "$(realpath -e "$ide/active")" = "$root"
         cp "$ide/tools/${project##*/}.json" "$run/"
     done
+    python3 -B "$tools/evidence.py" targets
     step Win64
     arch=x86_64-win64
     mkdir "$scratch/build/win64"

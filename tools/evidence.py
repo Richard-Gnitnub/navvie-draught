@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from xml.etree import ElementTree
 
 
 def digest(path):
@@ -131,34 +132,56 @@ APPLICATIONS = {
     'Templot5/TEMPLOT5_OUTPUT/templot_5.exe': 'OpenTemplot2026_564.lpi',
 }
 
+BUILD_INPUTS = ('sbmodel.pas', 'sbassets.pas', 'sbpaint.pas', 'sbcanvas.pas', 'sbwindow.pas',
+                'sketchboard.lpr', 'host/open_sketchboard.inc')
+
 
 def application_files(ide, run, record):
+    inputs = {name: record['outputs'][name]['sha256'] for name in BUILD_INPUTS}
+    return check_applications(ide, run, record['source'], inputs, complete=record['result'] == 'PASS all')
+
+
+def regular_file(path):
+    if path.resolve(strict=True) != path or not path.is_file():
+        raise ValueError(f'redirected or invalid file: {path}')
+    return path
+
+
+def unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError('duplicate build evidence field')
+    return fields
+
+
+def check_selection(selection, source):
+    expected = [source[key] for key in ('root', 'branch', 'git_dir', 'inode')]
+    if selection != expected or type(selection[-1]) is not int:
+        raise ValueError('inconsistent build selection')
+
+
+def check_applications(ide, receipts, source, inputs, *, complete=True):
     files = {}
-    source = record['source']
-    selection = [source[key] for key in ('root', 'branch', 'git_dir', 'inode')]
-    names = ('sbmodel.pas', 'sbassets.pas', 'sbpaint.pas', 'sbcanvas.pas', 'sbwindow.pas',
-             'sketchboard.lpr', 'host/open_sketchboard.inc')
-    inputs = {name: record['outputs'][name]['sha256'] for name in names}
     for name, project in APPLICATIONS.items():
-        receipt_path = run / (project + '.json')
-        if record['result'] != 'PASS all' and not receipt_path.exists():
+        receipt_path = receipts / (project + '.json')
+        if not complete and not receipt_path.exists():
             continue
-        path = ide / name
-        if path.resolve(strict=True) != path or not path.is_file():
-            raise ValueError('redirected executable')
-        receipt = json.loads(receipt_path.read_text())
+        path = regular_file(ide / name)
+        receipt = json.loads(regular_file(receipt_path).read_text(), object_pairs_hook=unique_fields)
+        check_selection(receipt['selection'], source)
+        if not path.stat().st_size:
+            raise ValueError('empty executable for ' + project)
         actual = digest(path)
         if (receipt['project'] != project or receipt['commit'] != source['commit']
-                or receipt['selection'] != selection or receipt['inputs'] != inputs
-                or receipt['executable'] != actual):
-            raise ValueError('build and receipt disagree')
+                or receipt['inputs'] != inputs or receipt['executable'] != actual):
+            raise ValueError('build and receipt disagree for ' + project)
         files[name] = dict(bytes=path.stat().st_size, sha256=actual)
     return files
 
 
 def finish(run, result, code):
     path = run / 'record.json'
-    record = json.loads((run / 'identity.json').read_text())
+    record = json.loads((run / 'identity.json').read_text(), object_pairs_hook=unique_fields)
     if str(run) != record['run'] or path.exists() or path.is_symlink():
         raise ValueError('already recorded or moved run')
     if result.startswith('PASS ') and source() != record['source']:
@@ -178,7 +201,7 @@ def finish(run, result, code):
     reports['status'] = dict(bytes=len(status), sha256=hashlib.sha256(status).hexdigest())
     record['reports'] = reports
     if result.startswith('PASS '):
-        check_run(run, record, status)
+        check_run(run, record, status, capturing=True)
     with path.open('x') as stream:
         json.dump(record, stream, indent=2, sort_keys=True)
         stream.write('\n')
@@ -191,7 +214,7 @@ def check_source(run, record):
         log.readline()  # date
         root = os.fsdecode(log.readline().removesuffix(b'\n'))
         commit, tree, *_ = log.readline().split()
-    initial = json.loads((run / 'identity.json').read_text())
+    initial = json.loads((run / 'identity.json').read_text(), object_pairs_hook=unique_fields)
     for key in ('run', 'mode', 'version', 'source', 'references'):
         if initial[key] != record[key]:
             raise ValueError('conflicting run identity')
@@ -340,7 +363,12 @@ def check_archive(run, log):
             raise ValueError('564g archive check does not match recorded identity')
 
 
-def check_run(run, record, status):
+def target_summary(builds, commit, runtime):
+    return [*(f"Compiled {name} {builds[name]['sha256']}" for name in APPLICATIONS),
+            'Wine runtime ' + runtime, 'PASS targets ' + commit]
+
+
+def check_run(run, record, status, *, capturing=False):
     mode = record['mode']
     if record['version'] != 2 or 'executable_edits' not in record['source']:
         raise ValueError('missing source checks for hidden edits')
@@ -380,11 +408,19 @@ def check_run(run, record, status):
     if mode != 'public':
         check_archive(run, log)
     if mode == 'all':
+        # Older version 2 archives predate the live target summary.
+        lines = [row.decode() for row in log.splitlines()
+                 if row.startswith((b'Compiled ', b'Wine runtime ', b'PASS targets '))]
+        if capturing or lines:
+            runtime = lines[2].removeprefix('Wine runtime ') if len(lines) == 4 else ''
+            if (not re.fullmatch(r'absent|[a-f0-9]{64}', runtime)
+                    or lines != target_summary(record['applications'], record['source']['commit'], runtime)):
+                raise ValueError('inconsistent live target summary')
         target = 'build/win64/sketchboard.exe'
         host = 'Templot5/TEMPLOT5_OUTPUT/templot_5.exe'
         expected = (f"{record['outputs'][target]['sha256']}  {Path(record['scratch']) / target}\n"
                     f"{record['applications'][host]['sha256']}  {Path(record['ide']) / host}\n")
-        if (run / 'win64').read_text() != expected:
+        if not record['outputs'][target]['bytes'] or (run / 'win64').read_text() != expected:
             raise ValueError('inconsistent Win64 outputs')
 
 
@@ -401,7 +437,7 @@ def verify(run, pin, mappings):
     raw = path.read_bytes()
     if path.is_symlink() or hashlib.sha256(raw).hexdigest() != pin:
         raise ValueError('record digest mismatch')
-    record = json.loads(raw)
+    record = json.loads(raw, object_pairs_hook=unique_fields)
     try:
         verify_files(run, record, mappings)
     except (ValueError, KeyError, OSError, TypeError) as exc:
@@ -429,9 +465,55 @@ def verify_files(run, record, mappings):
         raise ValueError('application inventory mismatch')
 
 
+def check_configurations(ide):
+    prefix = f'$PROJECT_DIR$/{ide.name}/'
+    for output, project in APPLICATIONS.items():
+        folder = Path(output).parts[0]
+        title, launch = ('Templot 5', 'tools/templot') if folder == 'Templot5' else ('Sketchboard', output)
+        path = ide.parent / '.idea/runConfigurations' / (folder + '.xml')
+        regular_file(ide / folder / project)
+        if not os.access(regular_file(ide / launch), os.X_OK):
+            raise ValueError('cannot launch ' + title)
+        component = ElementTree.parse(regular_file(path)).getroot()
+        config, = component
+        expected = dict(backend='LAZBUILD', entryFile=prefix + folder + '/' + project,
+                        executable=prefix + launch, workingDirectory=prefix + folder)
+        method, = config.findall('method')
+        options = [(item.get('name'), item.get('value')) for item in config.findall('option')]
+        if (component.tag != 'component' or component.get('name') != 'ProjectRunConfigurationManager'
+                or config.tag != 'configuration' or config.get('name') != title
+                or config.get('type') != 'FreePascalProgramConfiguration'
+                or config.get('factoryName') != 'Program' or config.get('default') != 'false'
+                or len(config) != len(expected) + 1 or method.attrib != {'v': '2'} or len(method)
+                or len(options) != len(expected) or dict(options) != expected):
+            raise ValueError('unexpected PyCharm configuration for ' + title)
+
+
+def check_targets():
+    ide = Path(subprocess.check_output(['git', 'config', '--local', '--get', 'navvie.ide'],
+                                       text=True).removesuffix('\n'))
+    selector = ide / 'tools/worktree'
+    if digest(regular_file(selector)) != digest(Path(__file__).with_name('worktree')):
+        raise ValueError('unexpected installed selector')
+    status = subprocess.run([selector, 'status'], capture_output=True, text=True)
+    if status.returncode or status.stderr:
+        raise ValueError(status.stderr.strip() or 'selector status failed')
+    if (ide / 'active').readlink() != Path.cwd():
+        raise ValueError('selected checkout differs from current checkout')
+    check_configurations(ide)
+    current = source()
+    check_selection(json.loads(regular_file(ide / 'tools/selected.json').read_bytes()), current)
+    inputs = {name: digest(Path('src') / name) for name in BUILD_INPUTS}
+    builds = check_applications(ide, ide / 'tools', current, inputs)
+    wine = ide / 'tools/prefix/drive_c/TEMPLOT_DEV/templot_5.exe'
+    runtime = digest(regular_file(wine)) if wine.exists() or wine.is_symlink() else 'absent'
+    print(*target_summary(builds, current['commit'], runtime), sep='\n')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='action', required=True)
+    commands.add_parser('targets', help='verify the selected checkout and both PyCharm builds')
     check = commands.add_parser('verify', help='compare a private run with its original SHA-256')
     check.add_argument('directory', type=Path)
     check.add_argument('sha256')
@@ -442,7 +524,9 @@ def main():
         capture.add_argument('directory', type=Path)
         capture.add_argument('values', nargs=1 if name == 'start' else 2)
     args = parser.parse_args()
-    if args.action == 'pdf':
+    if args.action == 'targets':
+        check_targets()
+    elif args.action == 'pdf':
         check_pdf(args.directory)
     elif args.action == 'verify':
         verify(args.directory.absolute(), args.sha256, args.map)
@@ -453,5 +537,6 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (OSError, ValueError, TypeError, KeyError, subprocess.CalledProcessError) as exc:
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, ElementTree.ParseError,
+            subprocess.CalledProcessError) as exc:
         sys.exit(f'Evidence unavailable: {exc}')
