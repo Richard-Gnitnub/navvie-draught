@@ -69,6 +69,112 @@ with tempfile.TemporaryDirectory() as tmp:
     git(repo, 'config', 'navvie.ide', root)
     tip = subprocess.check_output(['git', '-C', repo, 'rev-parse', 'HEAD'], text=True).strip()
 
+    # Two jobs can test exactly the same merge. A rerun replaces only its own evidence.
+    tree = subprocess.check_output(['git', '-C', task, 'rev-parse', 'HEAD^{tree}'], text=True).strip()
+    job = dict(run=17, job=21, attempt=1, head=tip, event='pull_request',
+               tested='1' * 40, tree=tree, toolchain='2' * 64, result='PASS')
+    jobs = [job, dict(job, run=18, job=22)]
+    saved_jobs = root / 'jobs.json'
+    saved_jobs.write_text(json.dumps(dict(origin=cfg['remote'], jobs=jobs)))
+    jobs_pin = hashlib.sha256(saved_jobs.read_bytes()).hexdigest()
+    fresh = dict(origin=cfg['remote'], commit=tip, approvals='none', dependencies='none',
+                 required='public checks', reviews='pending', pycharm=False,
+                 target=dict(event='pull_request', tested=job['tested'], tree=tree), jobs=jobs)
+
+    def hosted_summary(current, pin, *args):
+        return subprocess.run(['python3', '-B', SOURCE / 'evidence.py', 'resume',
+                               '--hosted', saved_jobs, pin, *args], cwd=task,
+                              input=json.dumps(current), capture_output=True, text=True)
+
+    def resume(*, success=True, pin=jobs_pin, current=fresh):
+        check = hosted_summary(current, pin)
+        assert check.returncode == (0 if success else 1), check
+        return json.loads(check.stdout)
+
+    assert [x['reuse'] for x in resume()['hosted']] == [True, True]
+    rerun = dict(fresh, jobs=[dict(job, attempt=2), jobs[1]])
+    changed = resume(current=rerun, success=False)
+    assert [x['reuse'] for x in changed['hosted']] == [False, True]
+
+    # A matching tree alone cannot change a tested PR merge into a main push.
+    push = dict(job, event='push', tested=tip)
+    push_target = dict(fresh, target=dict(event='push', tested=tip, tree=tree))
+    wrong = resume(current=push_target, success=False)
+    assert not any(x['reuse'] for x in wrong['hosted'])
+    assert not any(x['reuse'] for x in resume(
+        current=dict(fresh, target=dict(fresh['target'], tested='3' * 40)), success=False)['hosted'])
+
+    def reported(rows, target, *, success):
+        saved_jobs.write_text(json.dumps(dict(origin=cfg['remote'], jobs=rows)))
+        pin = hashlib.sha256(saved_jobs.read_bytes()).hexdigest()
+        return resume(current=dict(target, jobs=rows), pin=pin, success=success)
+
+    assert reported([push], push_target, success=True)['hosted'][0]['reuse']
+    for invalid in [dict(push, head='3' * 40), dict(job, head='3' * 40),
+                    dict(push, tested='4' * 40), dict(push, tree='5' * 40)]:
+        target = {k: invalid[k] for k in ('event', 'tested', 'tree')}
+        assert not reported([invalid], dict(fresh, target=target), success=False)['hosted'][0]['reuse']
+
+    outcomes = ['PASS', 'FAIL', 'BLOCKED', 'NOT RUN']
+    mixed = [dict(job, run=30+i, job=40+i, result=outcome) for i, outcome in enumerate(outcomes)]
+    summary = reported(mixed, fresh, success=False)
+    assert [x['result'] for x in summary['hosted']] == outcomes
+    assert [x['reuse'] for x in summary['hosted']] == [True, False, False, False]
+    assert summary['evidence']['hosted'] == str(saved_jobs)
+
+    def unavailable(now, pin=jobs_pin, *args):
+        invalid = hosted_summary(now, pin, *args)
+        assert invalid.returncode and not invalid.stdout, invalid
+        assert invalid.stderr.startswith('Evidence unavailable:'), invalid
+
+    saved_jobs.write_text(json.dumps(dict(origin=cfg['remote'], jobs=jobs)))
+    for bad in [dict(job, attempt=True), dict(job, job=0), dict(job, run=-1),
+                dict(job, toolchain=''), dict(job, tested=''), dict(job, tree='0' * 40),
+                dict(job, result='success')]:
+        unavailable(dict(fresh, jobs=[bad]))
+    unavailable(dict(fresh, jobs=jobs + [job]))
+    unavailable(dict(fresh, jobs=[job, dict(jobs[1], job=job['job'])]))
+    unavailable(fresh, '0' * 64)
+    unavailable(fresh, '0' * 64, '--hosted', saved_jobs, jobs_pin)
+
+    # Changed context must be reported from the new review, never from saved jobs.
+    refreshed = dict(fresh, approvals='withdrawn', dependencies='blocked',
+                     required='new check pending', reviews='changes requested')
+    state = resume(current=refreshed)
+    for key in ('approvals', 'dependencies', 'required', 'reviews'):
+        assert state['current'][key] == refreshed[key]
+        unavailable(dict(fresh, **{key: ' '}))
+    assert state['current']['source']['commit'] == tip
+    assert state['current']['source']['edits'] == []
+    unavailable(dict(fresh, origin='other'))
+    unavailable(dict(fresh, commit='3' * 40))
+    unavailable(dict(fresh, pycharm='false'))
+    unavailable(dict(fresh, pycharm=True))  # No selection yet.
+    edit = task / 'new'
+    edit.write_text('outstanding work')
+    dirty = resume(success=False)
+    assert dirty['current']['source']['edits'] == ['?? new']
+    assert not any(row['reuse'] for row in dirty['hosted'])
+    edit.unlink()
+
+    # A new job must not disappear behind an older passing run.
+    extra = dict(job, run=19, job=23, result='FAIL')
+    more = resume(current=dict(fresh, jobs=[*jobs, extra]), success=False)['hosted']
+    assert [row['reuse'] for row in more] == [True, True, False]
+    assert more[-1]['job'] == 23 and more[-1]['result'] == 'FAIL'
+    for change in (dict(job=24), dict(toolchain='f' * 64), dict(result='FAIL'), dict(tree='e' * 40)):
+        observed = dict(fresh, jobs=[dict(job, **change), jobs[1]])
+        rows = resume(current=observed, success=False)['hosted']
+        assert [row['reuse'] for row in rows] == [False, True]
+        assert rows[0]['current'] == observed['jobs'][0]
+
+    # Reject conflicting extra claims instead of silently ignoring them.
+    unavailable(dict(fresh, live='PASS'))
+    unavailable(dict(fresh, target=[]))
+    unavailable(dict(fresh, posted=True))
+    unavailable(dict(fresh, reviews=None))
+    unavailable(dict(fresh, commit=''))
+
     # Neither target may fall back to main or a previous build.
     projects = [root / 'Sketchboard/sketchboard.lpi', root / 'Templot5/OpenTemplot2026_564.lpi']
     projects[0].touch()
@@ -117,7 +223,11 @@ esac
     reject_builds()
     run('select', repo)
     assert 'main' in run('status')
+    selected_task = dict(fresh, pycharm=True)
+    unavailable(selected_task)
     run('select', task)
+    selected = resume(current=selected_task)['current']
+    assert selected['pycharm'] == str(task)
     for project in projects:
         run('build', project)
     assert calls.read_text().splitlines() == list(map(str, projects))
