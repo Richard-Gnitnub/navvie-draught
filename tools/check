@@ -44,7 +44,10 @@ finish() {
         fi
     fi
     echo "$result $phase" | tee -a "$run/status" >&3
-    if [[ $result != PASS ]]; then tail -15 "$run/log" >&3; fi
+    if [[ $result != PASS ]]; then
+        if [[ $phase == exports ]]; then echo "Revision: $head" >&3; fi
+        tail -15 "$run/log" >&3
+    fi
     exit "$code"
 }
 trap finish EXIT
@@ -190,23 +193,26 @@ step exports
 cd build
 pdfinfo paint/willowbrook.pdf >"$run/landscape"
 pdfinfo portrait.pdf >"$run/portrait"
+pdfimages -list paint/willowbrook.pdf >"$run/images"
+# The 50 mm colour fixture rounds to 142 points, or 2840 pixels at 1440 dpi.
+sample_paper_pixel() {
+    local sample=$1 dpi=$2 x=$3 y=$4
+    pdftoppm -singlefile -r "$dpi" -x "$x" -y "$y" -W 1 -H 1 colour.pdf >"$run/$sample.ppm"
+}
+sample_paper_pixel colour 72 70 70
+sample_paper_pixel colour-right 1440 2839 1420
+sample_paper_pixel colour-bottom 1440 1420 2839
+# Report the first discrepancy before the independent shell comparisons can exit silently.
+python3 -B "$tools/evidence.py" pdf "$run"
 for page in landscape portrait; do grep -Ex 'Pages: +1' "$run/$page"; done
 grep -E '^Page size: +842 x 595 pts' "$run/landscape"
 grep -E '^Page size: +595 x 842 pts' "$run/portrait"
-pdfimages -list paint/willowbrook.pdf >"$run/images"
 for kind in image smask; do
     awk -v kind="$kind" '$3==kind{n++}END{exit n!=20}' "$run/images"
 done
-# The 50 mm colour fixture rounds to 142 points, or 2840 pixels at 1440 dpi.
-check_paper_pixel() {
-    local sample=$1 dpi=$2 x=$3 y=$4
-    pdftoppm -singlefile -r "$dpi" -x "$x" -y "$y" -W 1 -H 1 colour.pdf >"$run/$sample.ppm"
+for sample in colour colour-right colour-bottom; do
     diff -q "$run/$sample.ppm" <(printf 'P6\n1 1\n255\n\xa0\xc0\xe0')
-}
-check_paper_pixel colour 72 70 70
-check_paper_pixel colour-right 1440 2839 1420
-check_paper_pixel colour-bottom 1440 1420 2839
-python3 -B "$tools/evidence.py" pdf "$run"
+done
 pdftoppm -singlefile -scale-to 1130 -png paint/willowbrook.pdf paint/plan
 sha256sum paint/willowbrook.png portrait.png paint/plan.png >"$run/exports"
 diff -u "$tools/exports.txt" "$run/exports"
