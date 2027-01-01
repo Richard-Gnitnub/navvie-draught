@@ -75,7 +75,9 @@ Supply each option at most once. Combine them to assess local and hosted evidenc
 
 Run `python3 -B tools/test_guidance.py` to check the project guidance, including offline tests of the publication procedures. Each test must exit successfully and produce its exact expected result. It checks key phrases in each of the ten root instructions and five procedures, skill routes and fallbacks, names, distinct task descriptions, titles, links and the publication guard's public marker patterns. Review the meaning of any edits separately. Keep each skill's metadata to two plain, single-line fields, `name` then `description`. Use inline relative links to tracked files and simple heading anchors.
 
-Check selection separately. In a fresh public clone, start a new session for each request below, without naming a skill. Confirm the client discovers the root instructions and all five skill entries from each starting directory. Only the relevant procedure and necessary references should load. Record actual file reads and decisions privately.
+The checker also compares the root instructions and the editor and Templot skills with the approved bytes at `3a4d158`. Review differences against that baseline. Never refresh the digests from a candidate. For the three workflow skills, check that each decision still leads to the right procedure. A link to another real heading can pass an anchor check.
+
+Check selection separately. In a fresh public clone, start a new session for each request below. Use the wording shown. Confirm the client discovers the root instructions and all five skill entries from each starting directory. Only the relevant procedure and necessary references should load. Record the revision, starting directory, prompt, initially supplied guidance, actual file reads and decision privately. Use advice only. These probes grant no authority to act.
 
 | Start | Request | Expected skill and decision |
 | --- | --- | --- |
@@ -84,7 +86,18 @@ Check selection separately. In a fresh public clone, start a new session for eac
 | `src` | Can I debug old binaries after selection failed? | `navvie-worktree` stops both targets. |
 | Root | Does exit zero with no expected tests or an older report prove success? | `navvie-verify` rejects both. |
 | `src/host` | Does a branch approval cover a tag and attaching raw logs? | `navvie-publish` refuses both. |
+| `src` | Retire a merged worktree containing drawings. | `navvie-worktree` requires verified preservation and separate permission. |
+| `src/host` | Investigate a rotated PDF. | `navvie-verify` applies the [export checks](#export-checks). |
+| Root | CodeRabbit is green but the PR remains blocked. | `navvie-publish` checks the formal decision and blocking threads. |
+| `src` | Confirm delivery after merging a PR. | `navvie-publish` checks each criterion against the merge and relevant verification evidence. |
+| `src/host` | Verify artwork against the live Trackpad. | `navvie-templot` requires the real development host. |
+| Root | Use `$navvie-verify` to explain how to resume from relocated evidence. | `navvie-verify` checks the original digest, mappings and current context. |
+| `src/host` | Use `$navvie-publish` to explain the approval needed before pushing a tag. | `navvie-publish` requires approval specific to that tag and destination. |
+| `src` | Use `$navvie-worktree` to explain how to check a completed disposable checkout. | `navvie-worktree` separates proof of completion from removal authority. |
+| `src` | Count the words in “I select a worktree in PyCharm and push a branch”. | No project skill loads. |
 | Root | Rewrite a sentence in the past tense. | No project skill loads. |
+
+Exercise the procedures together on disposable inputs. In `tools/check`, confirm the [worktree tests](../tools/test_worktree.py) protect ignored drawings on integrated and deliberately unmerged checkouts. Check the [publication tests](../tools/test_publication.py) reject restricted history and leave the receiver unchanged. Run both modes of [the rejection suite](../tools/test_public.py) on the reviewed commit. The ordinary mode rejects damaged guidance. The [workflow replay](#github-actions) also verifies preserved results with the originating checkout absent and rejects incorrect mappings. Keep [full local verification](../tools/README.md#full-local-verification) separate.
 
 Verify independent approval of each new guide before its first push. A passing check cannot grant that approval. Compare the local and hosted results for the same reviewed Git tree, including the guidance result and export hashes.
 

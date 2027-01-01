@@ -1,6 +1,6 @@
 ---
 name: navvie-verify
-description: Use to choose checks for Open Sketchboard or Templot 5 changes, investigate regression and export differences, decide what a verification run proves, or resume work from saved evidence.
+description: Use to investigate a rotated PDF or other export and regression differences, choose checks for Open Sketchboard or Templot 5 changes, decide what a verification run proves, or resume work from saved evidence.
 ---
 
 # Verify a Sketchboard change
