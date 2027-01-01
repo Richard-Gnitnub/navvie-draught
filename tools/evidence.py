@@ -245,7 +245,7 @@ def check_references(run, record):
             raise ValueError('incorrect ' + listing)
 
 
-def check_results(run, mode):
+def check_safeguards(run):
     safeguards = {
         'guidance': 'PASS AGENTS.md and five Navvie skills',
         'worktree': 'PASS explicit selection, dirty task, clean main, both targets, patch drift and removal',
@@ -254,6 +254,10 @@ def check_results(run, mode):
     for name, result in safeguards.items():
         if (run / name).read_bytes() != (result + '\n').encode():
             raise ValueError('incorrect safeguard result ' + name)
+
+
+def check_results(run, mode):
+    check_safeguards(run)
     expected = (run / 'results.txt').read_bytes().splitlines(keepends=True)
     if len(expected) != 16:
         raise ValueError('incomplete reviewed results')
@@ -368,13 +372,9 @@ def target_summary(builds, commit, runtime):
             'Wine runtime ' + runtime, 'PASS targets ' + commit]
 
 
-def check_run(run, record, status, *, capturing=False):
-    mode = record['mode']
-    if record['version'] != 2 or 'executable_edits' not in record['source']:
-        raise ValueError('missing source checks for hidden edits')
-    if (mode not in ('public', 'host', 'all') or
-            record['exit'] != 0 or record['result'] != 'PASS ' + mode):
-        raise ValueError('expected a completed passing run')
+def run_plan(mode):
+    if mode not in ('public', 'host', 'all'):
+        raise ValueError('unknown verification mode')
     stages = ['notices', 'manifest', 'safeguards', 'staging', 'editor', 'callbacks']
     if mode != 'public':
         stages.append('564g')
@@ -387,6 +387,35 @@ def check_run(run, record, status, *, capturing=False):
     if mode != 'all':
         skipped.append('NOT RUN private publication preflight and local application builds')
     skipped.append('NOT RUN real Templot 5 and interactive IDE checks')
+    return stages, skipped
+
+
+def interrupted_stages(run, record, stages, skipped):
+    # tools/check advances only after the previous stage succeeded.
+    check_inventory('report', record['reports'], inventory(run, {'record.json'}))
+    result, stopped = record['result'].split()
+    order = ['prerequisites', *stages]
+    end = order.index(stopped)
+    started = ['Running ' + stage for stage in order[1:end + 1]]
+    if (not record['exit'] or (result == 'BLOCKED') != (end == 0)
+            or (run / 'status').read_text().splitlines() != [*skipped, *started, record['result']]):
+        raise ValueError('contradictory interrupted run')
+    outcomes = dict.fromkeys(order, 'NOT RUN')
+    outcomes.update(dict.fromkeys(order[:end], 'PASS'))
+    outcomes[stopped] = result
+    if outcomes['safeguards'] == 'PASS':
+        check_safeguards(run)
+    return outcomes
+
+
+def check_run(run, record, status, *, capturing=False):
+    mode = record['mode']
+    if record['version'] != 2 or 'executable_edits' not in record['source']:
+        raise ValueError('missing source checks for hidden edits')
+    if (mode not in ('public', 'host', 'all') or
+            record['exit'] != 0 or record['result'] != 'PASS ' + mode):
+        raise ValueError('expected a completed passing run')
+    stages, skipped = run_plan(mode)
     if status.decode().splitlines() != [
             *skipped, *('Running ' + stage for stage in stages), record['result']]:
         raise ValueError('incomplete or contradictory status')
@@ -432,12 +461,15 @@ def check_inventory(kind, expected, actual):
             raise ValueError(f'{kind} inventory mismatch: {name}')
 
 
-def verify(run, pin, mappings):
-    path = run / 'record.json'
+def pinned_json(path, pin):
     raw = path.read_bytes()
     if path.is_symlink() or hashlib.sha256(raw).hexdigest() != pin:
         raise ValueError('record digest mismatch')
-    record = json.loads(raw, object_pairs_hook=unique_fields)
+    return json.loads(raw, object_pairs_hook=unique_fields)
+
+
+def verify(run, pin, mappings):
+    record = pinned_json(run / 'record.json', pin)
     try:
         verify_files(run, record, mappings)
     except (ValueError, KeyError, OSError, TypeError) as exc:
@@ -489,7 +521,7 @@ def check_configurations(ide):
             raise ValueError('unexpected PyCharm configuration for ' + title)
 
 
-def check_targets():
+def selected_ide():
     ide = Path(subprocess.check_output(['git', 'config', '--local', '--get', 'navvie.ide'],
                                        text=True).removesuffix('\n'))
     selector = ide / 'tools/worktree'
@@ -500,6 +532,11 @@ def check_targets():
         raise ValueError(status.stderr.strip() or 'selector status failed')
     if (ide / 'active').readlink() != Path.cwd():
         raise ValueError('selected checkout differs from current checkout')
+    return ide
+
+
+def check_targets():
+    ide = selected_ide()
     check_configurations(ide)
     current = source()
     check_selection(json.loads(regular_file(ide / 'tools/selected.json').read_bytes()), current)
@@ -510,21 +547,139 @@ def check_targets():
     print(*target_summary(builds, current['commit'], runtime), sep='\n')
 
 
+def valid_hash(value, size):
+    return isinstance(value, str) and len(value) == size and value != '0' * size and re.fullmatch('[0-9a-f]+', value)
+
+
+def hosted_jobs(rows):
+    if not isinstance(rows, list) or not rows:
+        raise ValueError('missing hosted jobs')
+    by_run = {}
+    ids = set()
+    for row in rows:
+        if (not isinstance(row, dict) or set(row) != {
+                'run', 'job', 'attempt', 'event', 'head', 'tested', 'tree', 'toolchain', 'result'}
+                or any(type(row[k]) is not int or row[k] <= 0 for k in ('run', 'job', 'attempt'))
+                or not all(valid_hash(row[k], 40) for k in ('head', 'tested', 'tree'))
+                or not valid_hash(row['toolchain'], 64)
+                or row['event'] not in ('pull_request', 'push')
+                or row['result'] not in ('PASS', 'FAIL', 'BLOCKED', 'NOT RUN')):
+            raise ValueError('invalid hosted job')
+        if row['job'] in ids or row['run'] in by_run:
+            raise ValueError('duplicate job or run')
+        ids.add(row['job'])
+        by_run[row['run']] = row
+    return by_run
+
+
+def resume(args):
+    if len(args.local) > 1 or len(args.hosted) > 1:
+        raise ValueError('supply each evidence source only once')
+    if args.map and not args.local:
+        raise ValueError('relocation requires a local record')
+    if not args.local and not args.hosted:
+        raise ValueError('supply local or hosted evidence')
+    current = json.load(sys.stdin, object_pairs_hook=unique_fields)
+    fields = {'origin', 'commit', 'approvals', 'dependencies', 'reviews', 'required', 'pycharm'}
+    if args.hosted:
+        fields.update(('target', 'jobs'))
+    if args.local:
+        fields.add('toolchain')
+    if not isinstance(current, dict) or not current.keys() <= fields:
+        raise ValueError('unexpected resumption fields')
+    os.environ['GIT_NO_REPLACE_OBJECTS'] = '1'
+    checkout = source()
+    origin = subprocess.check_output(['git', 'remote', 'get-url', '--all', 'origin'], text=True).splitlines()
+    if origin != [current['origin']] or current['commit'] != checkout['commit']:
+        raise ValueError('repository or current commit mismatch')
+    context = {key: current[key] for key in ('approvals', 'dependencies', 'required', 'reviews')}
+    if not all(isinstance(value, str) and value.strip() for value in context.values()):
+        raise ValueError('incomplete resumption context')
+    if type(current['pycharm']) is not bool:
+        raise ValueError('specify whether PyCharm applies')
+    if current['pycharm']:
+        selected_ide()
+    context.update(source=checkout, pycharm=checkout['root'] if current['pycharm'] else None)
+    summary = dict(current=context, evidence={})
+    if args.local:
+        path, pin = args.local[0]
+        run = Path(path).absolute()
+        summary['local'] = resume_local(run, pin, args.map, current, checkout)
+        summary['evidence']['local'] = str(run)
+    if args.hosted:
+        path, pin = args.hosted[0]
+        summary['hosted'] = resume_hosted(Path(path), pin, current, checkout)
+        summary['evidence']['hosted'] = str(Path(path).absolute())
+    print(json.dumps(summary))
+    if ((args.local and not summary['local']['reuse'])
+            or (args.hosted and not all(row['reuse'] for row in summary['hosted']))):
+        sys.exit(1)
+
+
+def resume_local(run, pin, mappings, current, checkout):
+    record = pinned_json(run / 'record.json', pin)
+    stages, skipped = run_plan(record['mode'])
+    toolchain = digest(run / 'toolchain') if record['toolchain'] else None
+    if record['result'].startswith(('FAIL ', 'BLOCKED ')):
+        outcomes = interrupted_stages(run, record, stages, skipped)
+        matches = False
+    else:
+        verify_files(run, record, mappings)
+        outcomes = dict.fromkeys(['prerequisites', *stages], 'PASS')
+        matches = (record['source'] == checkout and current['toolchain'] == toolchain
+                   and record['references'] == {key: digest(Path(key)) for key in REFERENCES})
+    return dict(source=record['source'], references=record['references'], toolchain=toolchain,
+                result=record['result'], stages=outcomes, skipped=skipped, reuse=matches)
+
+
+def resume_hosted(path, pin, current, checkout):
+    saved = pinned_json(path, pin)
+    recent = hosted_jobs(current['jobs'])
+    target = current['target']
+    if not isinstance(saved, dict) or set(saved) != {'origin', 'jobs'} or saved['origin'] != current['origin']:
+        raise ValueError('hosted repository mismatch')
+    if not isinstance(target, dict) or set(target) != {'event', 'tested', 'tree'}:
+        raise ValueError('invalid hosted target')
+    if target['event'] == 'push':
+        main = subprocess.check_output(['git', 'rev-parse', 'refs/remotes/origin/main'], text=True).strip()
+        tested = target['tested'] == main == checkout['commit'] and target['tree'] == checkout['tree']
+    else:
+        tested = target['event'] == 'pull_request' and target['tested'] != checkout['commit']
+    results = []
+    for job in hosted_jobs(saved['jobs']).values():
+        identity = {key: job[key] for key in ('event', 'tested', 'tree')}
+        observed = recent.pop(job['run'], None)
+        matches = (tested and target == identity and job['head'] == checkout['commit']
+                   and not checkout['edits'] and observed == job)
+        row = dict(job, matches=matches, reuse=matches and job['result'] == 'PASS')
+        if observed != job:
+            row['current'] = observed
+        results.append(row)
+    results.extend(dict(job, matches=False, reuse=False, new=True) for job in recent.values())
+    return results
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='action', required=True)
     commands.add_parser('targets', help='verify the selected checkout and both PyCharm builds')
+    recovery = commands.add_parser('resume', help='compare private evidence with refreshed observations on stdin')
+    recovery.add_argument('--hosted', nargs=2, action='append', default=[], metavar=('JOBS', 'SHA256'))
+    recovery.add_argument('--local', nargs=2, action='append', default=[], metavar=('RUN', 'SHA256'))
     check = commands.add_parser('verify', help='compare a private run with its original SHA-256')
     check.add_argument('directory', type=Path)
     check.add_argument('sha256')
-    check.add_argument('--map', type=Path, nargs=2, action='append', metavar=('ORIGINAL', 'PRESERVED'))
+    for command in (check, recovery):
+        command.add_argument('--map', type=Path, nargs=2, action='append', metavar=('ORIGINAL', 'PRESERVED'))
     commands.add_parser('pdf', help='internal to tools/check').add_argument('directory', type=Path)
     for name in ('start', 'finish'):
         capture = commands.add_parser(name, help='internal to tools/check')
         capture.add_argument('directory', type=Path)
         capture.add_argument('values', nargs=1 if name == 'start' else 2)
     args = parser.parse_args()
-    if args.action == 'targets':
+    if args.action == 'resume':
+        resume(args)
+    elif args.action == 'targets':
         check_targets()
     elif args.action == 'pdf':
         check_pdf(args.directory)

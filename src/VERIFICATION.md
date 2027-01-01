@@ -51,6 +51,26 @@ Verification reads the preserved files without invoking a build or selecting a w
 
 To test recovery, run the [local workflow replay](#github-actions). It moves a real public run and its build directory out of a disposable checkout, then verifies them after the original paths disappear. A separate fixture uses fictional binaries to test application receipts, partial builds and damaged archives. No private application files are needed.
 
+### Resume verification
+
+From the verified checkout root, use a trusted copy of `tools/evidence.py`. Keep inputs, the JSON summary and original digests private. Use a new file outside public checkouts for each summary.
+
+1. Recheck the owner, repository, worktree registration, branch, HEAD and outstanding changes. Fetch the intended base. Read the current approval scope and outstanding dependencies, including parents. Refresh protection, required checks, formal reviews and unresolved discussions against the current head. Use the [review assessment](../tools/README.md#assess-a-blocked-review) for readiness. Record explicit reasons for anything inapplicable. Stop the affected action on missing or conflicting facts.
+2. For local evidence, supply the original run digest and any [relocation mappings](#recover-a-verification-run). Independently confirm the approved references and applicable 564g archive. Compare current tool versions with the recorded mode, including IDE and cross tools for full builds. Supply the SHA-256 of the freshly collected `toolchain` bytes in the [original format](../tools/check). Never take the current value from the saved record. For IDE work also [verify the selected checkout and builds](../tools/README.md#verify-both-pycharm-builds).
+3. For hosted evidence, read the exact [Actions job and log](#github-actions) at capture and again on resumption. Verify the repository, workflow, event, job name, latest attempt, steps and conclusion. Read the PR head and tested merge or tested main push from the log. Obtain the tested tree from that commit. Check the current PR merge separately, or the fetched main tip for a push. Keep distinct runs even if their merge and attempt numbers match. Never infer the tested commit from a job's head SHA or completion order.
+
+```sh
+python3 -B tools/evidence.py resume --local "$run" "$digest" < "$fresh"
+python3 -B tools/evidence.py resume --hosted "$jobs" "$jobs_digest" < "$fresh"
+```
+
+Supply each option at most once. Combine them to assess local and hosted evidence together. The command checks local Git and, when requested, the installed selector. It reads independent observations from stdin. It cannot authenticate GitHub, establish that observations are fresh or renew an approval. Obtain them anew for each invocation.
+
+- Supply `origin` (exact fetch URL), `commit` (full current HEAD), `pycharm` (boolean indicating whether this checkout must be selected), and nonempty current notes or evidence references for `approvals`, `dependencies`, `required` and `reviews`. For a passing local run include `toolchain` as above.
+- Save hosted evidence as a JSON object with `origin` and a `jobs` array. Pin its SHA-256 separately at capture. Supply a freshly observed `jobs` array on stdin alongside a `target` object with the intended `event`, `tested` and `tree`. Use one target per comparison. Each job contains positive integer `run`, `job` and `attempt`, `event` (`pull_request` or `push`), full `head`, `tested` and `tree` IDs, `toolchain` (SHA-256 of ordered package, Git and Python version lines with timestamps removed and LF endings) and `result` (`PASS`, `FAIL`, `BLOCKED` or `NOT RUN`). Retain the original job links and logs privately.
+- Read each `reuse` independently. Exit zero means all supplied results match and passed. A nonzero exit with a summary identifies unusable results alongside any unaffected ones. Without a summary, resolve the diagnostic and check independently. Preserve original outcomes. For an interrupted local run, read the recorded stages separately. The checker advances only after a successful stage. Later stages remain `NOT RUN`. Partial outputs never qualify for reuse.
+- Limit reuse to the demonstrated scope. Changed attempts, source, inputs or tools need fresh evidence. Use the [delivery assessment](../tools/README.md#assess-ticket-delivery) for explicitly permitted content comparisons across identical clean trees. Report CI only for the tested revision. Never infer interactive Run, Debug or a live Trackpad round trip from a build.
+
 ### Check project guidance
 
 Run `python3 -B tools/test_guidance.py` to check the project guidance, including offline tests of the publication procedures. Each test must exit successfully and produce its exact expected result. It checks key phrases in each of the ten root instructions and five procedures, skill routes and fallbacks, names, distinct task descriptions, titles, links and the publication guard's public marker patterns. Review the meaning of any edits separately. Keep each skill's metadata to two plain, single-line fields, `name` then `description`. Use inline relative links to tracked files and simple heading anchors.

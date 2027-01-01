@@ -1,6 +1,6 @@
 ---
 name: navvie-verify
-description: Use to choose checks for Open Sketchboard or Templot 5 changes, investigate regression and export differences, or decide what a verification run proves.
+description: Use to choose checks for Open Sketchboard or Templot 5 changes, investigate regression and export differences, decide what a verification run proves, or resume work from saved evidence.
 ---
 
 # Verify a Sketchboard change
@@ -30,6 +30,8 @@ For each run, retain the private evidence location and original record digest se
 - Preserve the differing output and record expected and actual results. Never regenerate acceptance references from a candidate. Require independent review and approval for any intended change to expectations.
 
 ## Report each check
+
+On resumption, [compare saved and current evidence](../../../src/VERIFICATION.md#resume-verification) before repeating work. Recheck repository identity, revision, edits, approvals, dependencies, required checks, reviews and any applicable PyCharm selection. Verify original digests and mappings. Reuse only a matching result for the check it demonstrated. Refresh any missing or changed evidence independently. A matching tree cannot establish another CI run or a live Templot session. A summary grants no authority.
 
 Record the command and exit status, scope, exact commit and local edits, toolchain versions, expected and actual outcomes and the fresh evidence location. For [GitHub Actions](../../../src/VERIFICATION.md#github-actions), tie the job to the PR head **and** tested merge, or to the tested push. Rerun checks if the only evidence is stale.
 

@@ -59,9 +59,11 @@ def test_workflow(repo, scratch):
     original_log = (Path(scratch) / 'public-checks.log').read_text()
     pin, = re.findall(r'^Record SHA-256: ([0-9a-f]{64})$', original_log, re.M)
 
+    receipt, = receipts.glob('public-*')
+    test_resume(repo, receipt, pin, repo / 'tools/evidence.py')
+
     # Replay the real receipt with a faulty checker that reports success.
     (repo / 'tools/check').write_text('#!/bin/sh\necho "raw diagnostic"\nexit 0\n')
-    receipt, = receipts.glob('public-*')
     verify('intact replay', True, complete_results)
 
     def reject_evidence(name, case, data, diagnostic=None):
@@ -78,6 +80,79 @@ def test_workflow(repo, scratch):
     reject_evidence('status', 'skipped callbacks', status.replace(b'Running callbacks\n', b''))
     reject_evidence('results', 'empty results', b'')
     test_portable(repo, receipt, Path(scratch), pin)
+
+
+def fresh_context(repo):
+    def git(*args):
+        return subprocess.check_output(['git', *args], cwd=repo, env=env, text=True).strip()
+
+    return dict(origin=git('remote', 'get-url', 'origin'), commit=git('rev-parse', 'HEAD'),
+                approvals='none', dependencies='none', required='public checks', reviews='none', pycharm=False)
+
+
+def local_summary(repo, tool, run, pin, fresh, *args):
+    return subprocess.run(['python3', '-B', tool, 'resume', '--local', run, pin, *args],
+                          cwd=repo, env=env, text=True, input=json.dumps(fresh), capture_output=True)
+
+
+def test_interrupted(repo, run, output, expected, tool):
+    pin, = re.findall(r'^Record SHA-256: ([0-9a-f]{64})$', output, re.M)
+    result = local_summary(repo, tool, run, pin, fresh_context(repo))
+    assert result.returncode == 1 and result.stdout, result
+    local = json.loads(result.stdout)['local']
+    assert local['result'] == expected and not local['reuse']
+    if expected == 'FAIL staging':
+        assert local['stages']['safeguards'] == 'PASS'
+        assert local['stages']['staging'] == 'FAIL'
+    else:
+        assert local['stages']['prerequisites'] == 'BLOCKED'
+        assert local['stages']['safeguards'] == 'NOT RUN'
+    for stage in ('editor', 'callbacks', 'exports'):
+        assert local['stages'][stage] == 'NOT RUN'
+    assert 'NOT RUN real Templot 5 and interactive IDE checks' in local['skipped']
+
+
+def test_resume(repo, run, pin, tool):
+    # Collect independently of both the saved run and its toolchain digest.
+    versions = b''
+    for label, command in [(b'', 'git --version'), (b'', 'python3 --version'),
+                           (b'Lazarus ', 'lazbuild --version'), (b'Free Pascal ', 'fpc -iV'),
+                           (b'', 'pdfinfo -v'), (b'', 'pdfimages -v'), (b'', 'pdftoppm -v')]:
+        versions += label + subprocess.check_output(command.split(), cwd=repo, stderr=subprocess.STDOUT,
+                                                    env=dict(env, LC_ALL='C.UTF-8'))
+    fresh = dict(fresh_context(repo), toolchain=sha256(versions).hexdigest())
+
+    def resume(*args, current=fresh, success=True):
+        result = local_summary(repo, tool, run, pin, current, *args)
+        assert result.returncode == (0 if success else 1), result
+        return json.loads(result.stdout)
+
+    duplicate = local_summary(repo, tool, run, '0' * 64, fresh, '--local', run, pin)
+    assert duplicate.returncode and not duplicate.stdout, duplicate
+    summary = resume()
+    local = summary['local']
+    assert local['result'] == 'PASS public' and local['reuse']
+    assert local['source']['commit'] == fresh['commit'] and local['source']['tree'] == subprocess.check_output(
+        ['git', 'rev-parse', 'HEAD^{tree}'], cwd=repo, env=env, text=True).strip()
+    assert local['references']['tools/results.txt'] == sha256((repo / 'tools/results.txt').read_bytes()).hexdigest()
+    assert local['toolchain'] == fresh['toolchain']
+    assert 'NOT RUN real Templot 5 and interactive IDE checks' in local['skipped']
+    assert summary['evidence']['local'] == str(run)
+    assert not resume(current=dict(fresh, toolchain='1' * 64), success=False)['local']['reuse']
+
+    scratch = Path((run / 'scratch').read_text().strip())
+    moved = run.parent / 'saved outputs'
+    scratch.rename(moved)
+    try:
+        mapping = ('--map', scratch, moved)
+        assert resume(*mapping)['local'] == local
+        with damaged_file(moved / 'build/portrait.png', b'changed'):
+            broken = local_summary(repo, tool, run, pin, fresh, *mapping)
+            assert broken.returncode and not broken.stdout and 'inventory mismatch' in broken.stderr, broken
+    finally:
+        moved.rename(scratch)
+    with damaged_file(repo / 'tools/results.txt', b'new references'):
+        assert not resume(success=False)['local']['reuse']
 
 
 def reject_bad_pdfs(receipt, reject_evidence):
@@ -509,6 +584,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 raise AssertionError((case, expected, record))
         if log_line and log_line not in (evidence / 'log').read_text().splitlines():
             raise AssertionError((case, 'missing diagnostic', log_line))
+        if case in ('missing Lazarus source', 'failed extraction'):
+            test_interrupted(repo, evidence, run.stdout, status, repo / 'tools/evidence.py')
         if status == 'FAIL exports':
             assert f"Revision: {fixture_git('rev-parse', 'HEAD')}" in run.stdout.splitlines(), run.stdout
         print('PASS rejected', case)
