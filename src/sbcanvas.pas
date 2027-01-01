@@ -68,7 +68,7 @@ type
     destructor Destroy; override;
     procedure Replace(NewDoc: TJSONObject);
     procedure MarkSaved;
-    procedure UpdateTrack(Track: TJSONObject);
+    procedure UpdateTrack(Track: TJSONObject; Refit: Boolean = False);
     procedure Choose(Value: TTool);
     procedure SelectAll;
     procedure ClearSelection;
@@ -497,13 +497,13 @@ begin
   Doc := nil;
 end;
 
-procedure TSketchCanvas.UpdateTrack(Track: TJSONObject);
+procedure TSketchCanvas.UpdateTrack(Track: TJSONObject; Refit: Boolean);
 var Edit: TDrawingEdit;
 begin
   if FPreview then Exit;
   Edit := TDrawingEdit.Create(Self,False);
   try
-    RefreshTrack(Edit.Doc,Track);
+    RefreshTrack(Edit.Doc,Track,Refit);
     Edit.Commit;
   finally
     Edit.Free;
@@ -515,12 +515,10 @@ end;
 procedure TSketchCanvas.Reframe(W,H: Double; Paper: TJSONObject);
 var
   R: TRectF;
-  I,J,K: Integer;
-  Lines,Line,Placement: TJSONArray;
-  Track: TJSONObject;
+  I: Integer;
+  Placement: TJSONArray;
   M: TSBMatrix;
-  S,Factor,X,Y: Double;
-  P: TPointF;
+  S,Factor,X,Y,X1,Y1,X2,Y2: Double;
   Edit: TDrawingEdit;
 begin
   if FPreview then Exit;
@@ -531,17 +529,9 @@ begin
   Placement := Doc.Arrays['placement'];
   S := Placement.Floats[2];
   if not Doc.Nulls['track'] then begin
-    Track := Doc.Objects['track'];
-    for K:=0 to 1 do begin
-      if K=0 then Lines := Track.Arrays['rails'] else Lines := Track.Arrays['sleepers'];
-      for I:=0 to Lines.Count-1 do begin
-        Line := Lines.Arrays[I];
-        for J:=0 to Line.Count-1 do begin
-          P := Pt(Line,J);
-          IncludePoint(R,XY(Placement.Floats[0]+P.X*S/100,Placement.Floats[1]-P.Y*S/100));
-        end;
-      end;
-    end;
+    CheckTrack(Doc.Objects['track'],X1,Y1,X2,Y2);
+    IncludePoint(R,XY(Placement.Floats[0]+X1*S/100,Placement.Floats[1]-Y1*S/100));
+    IncludePoint(R,XY(Placement.Floats[0]+X2*S/100,Placement.Floats[1]-Y2*S/100));
   end;
   if (Paper<>nil) and (W=Doc.Arrays['page'].Floats[0]) and (H=Doc.Arrays['page'].Floats[1]) then
     R := EmptyBox;

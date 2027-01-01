@@ -10,11 +10,14 @@ uses Classes, SysUtils, Forms, Controls, Graphics, StdCtrls, ExtCtrls, Buttons,
 type
   ENoCalculatedTrack = class(Exception);
   TCaptureTrack = function: TJSONObject;
+  TCapturePlan = function(const Content, Extent: string; Diagram: Boolean): TJSONObject;
   TUpdateArtwork = procedure(Visible: Boolean);
   TSketchboardForm = class(TForm)
   private
     FEditor: TSketchCanvas;
     FCapture: TCaptureTrack;
+    FCapturePlan: TCapturePlan;
+    FTemplates: TButton;
     FUpdateArtwork: TUpdateArtwork;
     FLastRevision: QWord;
     FShowArtwork: TCheckBox;
@@ -41,6 +44,7 @@ type
     FWidth, FOpacity: TFloatSpinEdit;
     FWidthCaption, FOpacityCaption: TLabel;
     procedure BuildControls;
+    procedure ChooseTemplates;
     procedure BuildPageSetup;
     procedure ShowPage;
     procedure ApplyPage(Sender: TObject);
@@ -75,7 +79,7 @@ type
   end;
 
 procedure OpenSketchboard(Owner: TComponent; Capture: TCaptureTrack; UpdateArtwork: TUpdateArtwork;
-  AllowBlank: Boolean = True);
+  AllowBlank: Boolean = True; CapturePlan: TCapturePlan = nil);
 function HasTrackpadArtwork: Boolean;
 procedure SetTrackpadVisibility(ShowItems: Boolean);
 procedure DrawTrackpadArtwork(Target: TCanvas; OriginX, OriginY, PixelsPerMMX, PixelsPerMMY: Double);
@@ -84,7 +88,7 @@ function ExampleFile: string;
 
 implementation
 
-uses Dialogs, Math, LCLType, Types, LazUTF8, sbmodel, sbpaint;
+uses Dialogs, Math, StrUtils, LCLType, Types, LazUTF8, sbmodel, sbpaint;
 
 const
   AppTitle = 'Open Sketchboard';
@@ -109,7 +113,7 @@ const
   acNew=1; acOpen=2; acSave=3; acSaveAs=4; acUndo=5; acRedo=6; acPreview=7; acPNG=8; acPDF=9;
   acExample=10; acUpdate=11; acRotateL=12; acRotateR=13; acImage=14; acFit=15;
   acZoomIn=16; acZoomOut=17; acReframe=18; acReturn=19;
-  acScenery=20; acBlank=21; acPanel=22; acPage=23; acTitle=24;
+  acScenery=20; acBlank=21; acPanel=22; acPage=23; acTitle=24; acTemplates=25;
   StyleName: array[TDrawStyle] of string = ('Plain','Meadow','Pasture','Field','Yard',
     'Platform','Water','Road','Hedge','Leader','Title','Label','Note');
 
@@ -329,6 +333,8 @@ begin
   FShowArtwork.Checked := True;
   FShowArtwork.OnChange := @ArtworkClick;
   FScale := Title(FSidebar,'',16,176,230,24);
+  FTemplates := Btn(FSidebar,'Templates…',139,173,109,acTemplates,@ClickAction);
+  FTemplates.Name := 'ChooseTemplates';
   FUpdate := Btn(FSidebar,'Refresh track',16,206,110,acUpdate,@ClickAction);
   FReturn := Btn(FSidebar,'Back to Trackpad',130,206,118,acReturn,@ClickAction);
   Title(FSidebar,'ARTWORK',16,252,220,20,9,True);
@@ -581,10 +587,14 @@ begin
     FPaper.Caption := Format('%g × %g mm',[W,H]);
     FBlank.Visible := Assigned(FCapture);
     FUpdate.Visible := Assigned(FCapture);
+    FTemplates.Visible := Assigned(FCapturePlan);
+    if Assigned(FCapturePlan) then FScale.Width := 120;
     FReturn.Visible := Assigned(FUpdateArtwork);
     FShowArtwork.Visible := Assigned(FUpdateArtwork);
     FShowArtwork.Enabled := not Editor.Doc.Nulls['track'];
-    if Editor.Doc.Nulls['track'] then FScale.Caption := 'No track on this sheet'
+    if Assigned(FCapturePlan) and Editor.Doc.Nulls['track'] then FScale.Caption := 'No track'
+    else if Assigned(FCapturePlan) then FScale.Caption := Format('1 : %.4g',[1/Editor.Doc.Arrays['placement'].Floats[2]])
+    else if Editor.Doc.Nulls['track'] then FScale.Caption := 'No track on this sheet'
     else begin
       S := 'Saved snapshot';
       if Assigned(FCapture) then S:='Trackpad';
@@ -844,11 +854,181 @@ begin
   end;
 end;
 
+type
+  TTemplateDialog = class(TForm)
+  private
+    FBoard: TSketchboardForm;
+    FContent, FExtent, FMode: TComboBox;
+    FSummary: TMemo;
+    FPreview: TImage;
+    FApply, FDetail: TButton;
+    FPlan: TJSONObject;
+    procedure UseDetail(Sender: TObject);
+    procedure Preview(Sender: TObject);
+  public
+    constructor CreateFor(Board: TSketchboardForm);
+    destructor Destroy; override;
+  end;
+
+constructor TTemplateDialog.CreateFor(Board: TSketchboardForm);
+var
+  Track: TJSONObject;
+  CancelButton: TButton;
+
+  function Choice(const Key, Text: string; X, W: Integer; const Values: array of string): TComboBox;
+  var
+    Value: string;
+  begin
+    Title(Self,Text,X,10,W,24,9,True);
+    Result := TComboBox.Create(Self);
+    Result.Name := Key;
+    Result.Parent := Self;
+    Result.SetBounds(X,36,W,30);
+    Result.Style := csDropDownList;
+    for Value in Values do
+      case Value of
+        'background': Result.Items.Add('All backgrounds');
+        'group': Result.Items.Add('Template group');
+        'control': Result.Items.Add('Control only');
+        'combined': Result.Items.Add('Backgrounds and control');
+        'selected': Result.Items.Add('Drawn templates');
+        'shapes': Result.Items.Add('Background shapes');
+        'boundary': Result.Items.Add('Export boundary');
+      else
+        Result.Items.Add(Value);
+      end;
+    Result.ItemIndex := 0;
+  end;
+
+begin
+  inherited CreateNew(Board,1);
+  FBoard := Board;
+  Name := 'TemplateSelection';
+  Caption := 'Choose templates and fit';
+  Position := poOwnerFormCenter;
+  BorderStyle := bsDialog;
+  ClientWidth := 700;
+  ClientHeight := 478;
+  FContent := Choice('Templates','Draw',16,270,PlanContents);
+  FMode := Choice('Mode','View',296,140,['Detail','Diagram']);
+  FExtent := Choice('FitTo','Fit to',446,238,PlanExtents);
+  FContent.ItemIndex := IndexStr('combined',PlanContents);
+  FExtent.ItemIndex := IndexStr('selected',PlanExtents);
+  if not Board.Editor.Doc.Nulls['track'] then begin
+    Track := Board.Editor.Doc.Objects['track'];
+    if Track.Integers['version']=2 then begin
+      FContent.ItemIndex := IndexStr(Track.Strings['content'],PlanContents);
+      FExtent.ItemIndex := IndexStr(Track.Strings['extent'],PlanExtents);
+      FMode.ItemIndex := Ord(Track.Booleans['diagram']);
+    end;
+  end;
+  FPreview := TImage.Create(Self);
+  FPreview.Parent := Self;
+  FPreview.SetBounds(16,80,400,330);
+  FSummary := TMemo.Create(Self);
+  FSummary.Name := 'Summary';
+  FSummary.Parent := Self;
+  FSummary.ReadOnly := True;
+  FSummary.ScrollBars := ssAutoVertical;
+  FSummary.SetBounds(432,80,252,330);
+  FDetail := Btn(Self,'Use detail',16,428,120,0,@UseDetail);
+  FDetail.Name := 'UseDetail';
+  FApply := Btn(Self,'Apply and fit',434,428,134,0,nil);
+  FApply.Name := 'ApplyPlan';
+  FApply.ModalResult := mrOK;
+  CancelButton := Btn(Self,'Cancel',580,428,104,0,nil);
+  CancelButton.ModalResult := mrCancel;
+  CancelButton.Cancel := True;
+  FContent.OnChange := @Preview;
+  FExtent.OnChange := @Preview;
+  FMode.OnChange := @Preview;
+  Preview(nil);
+end;
+
+destructor TTemplateDialog.Destroy;
+begin
+  FPlan.Free;
+  inherited;
+end;
+
+procedure TTemplateDialog.UseDetail(Sender: TObject);
+begin
+  FMode.ItemIndex := 0;
+  Preview(Sender);
+end;
+
+procedure TTemplateDialog.Preview(Sender: TObject);
+var
+  Draft: TJSONObject;
+  Members, Bounds: TJSONArray;
+  I: Integer;
+  W,H,Zoom: Double;
+  Bitmap: TBitmap;
+begin
+  FApply.Enabled := False;
+  FDetail.Visible := FMode.ItemIndex=1;
+  FreeAndNil(FPlan);
+  FSummary.Clear;
+  Bitmap := FPreview.Picture.Bitmap;
+  Bitmap.SetSize(FPreview.Width,FPreview.Height);
+  Bitmap.Canvas.Brush.Color := LightPanel;
+  Bitmap.Canvas.FillRect(0,0,Bitmap.Width,Bitmap.Height);
+  try
+    FPlan := FBoard.FCapturePlan(PlanContents[FContent.ItemIndex],PlanExtents[FExtent.ItemIndex],FMode.ItemIndex=1);
+    Draft := FBoard.Editor.Doc.Clone as TJSONObject;
+    try
+      RefreshTrack(Draft,FPlan,True);
+      CheckDrawingSize(Length(Draft.AsJSON));
+      Bounds := FPlan.Arrays['bounds'];
+      Members := FPlan.Arrays['members'];
+      FSummary.Lines.Add(FMode.Text+' / '+FContent.Text);
+      FSummary.Lines.Add(Format('X   %g to %g mm',[Bounds.Floats[0]/100,Bounds.Floats[2]/100]));
+      FSummary.Lines.Add(Format('Y   %g to %g mm',[Bounds.Floats[1]/100,Bounds.Floats[3]/100]));
+      FSummary.Lines.Add('Drawn templates');
+      for I := 0 to Members.Count-1 do FSummary.Lines.Add(Members.Strings[I]);
+      W := Draft.Arrays['page'].Floats[0];
+      H := Draft.Arrays['page'].Floats[1];
+      Zoom := Min(Bitmap.Width/W,Bitmap.Height/H);
+      PaintDrawing(Draft,Bitmap.Canvas,(Bitmap.Width-W*Zoom)/2,(Bitmap.Height-H*Zoom)/2,Zoom);
+      FDetail.Visible := False;
+      FApply.Enabled := True;
+    finally
+      Draft.Free;
+    end;
+  except
+    on E: Exception do FSummary.Text := E.Message;
+  end;
+end;
+
+procedure TSketchboardForm.ChooseTemplates;
+var Dialog: TTemplateDialog;
+begin
+  if not Assigned(FCapturePlan) or Editor.Preview then Exit;
+  Dialog := TTemplateDialog.CreateFor(Self);
+  try
+    if Dialog.ShowModal=mrOK then Editor.UpdateTrack(Dialog.FPlan,True);
+  finally
+    Dialog.Free;
+  end;
+end;
+
 procedure TSketchboardForm.UpdateTrack;
-var Track: TJSONObject;
+var Track, Saved: TJSONObject;
 begin
   if not Assigned(FCapture) or Editor.Preview then Exit;
-  Track := FCapture();
+  Saved := Editor.Doc.Find('track',jtObject) as TJSONObject;
+  try
+    if Assigned(Saved) and (Saved.Integers['version']=2) then begin
+      if not Assigned(FCapturePlan) then
+        raise ENoCalculatedTrack.Create('This host cannot refresh a template selection.');
+      Track := FCapturePlan(Saved.Strings['content'],Saved.Strings['extent'],Saved.Booleans['diagram']);
+    end else Track := FCapture();
+  except
+    on E: ENoCalculatedTrack do begin
+      FStatus.Caption := E.Message;
+      Exit;
+    end;
+  end;
   try
     Editor.UpdateTrack(Track);
     FStatus.Caption := 'Track refreshed in place. Use Fit drawing to paper if the plan extends beyond the sheet.';
@@ -903,6 +1083,7 @@ begin
     acPDF: WritePage('pdf');
     acExample: LoadFile(ExampleFile,True);
     acUpdate: UpdateTrack;
+    acTemplates: ChooseTemplates;
     acScenery: Editor.ClearSelection;
     acReturn: begin
       Close;
@@ -991,7 +1172,7 @@ begin
 end;
 
 procedure OpenSketchboard(Owner: TComponent; Capture: TCaptureTrack; UpdateArtwork: TUpdateArtwork;
-  AllowBlank: Boolean);
+  AllowBlank: Boolean; CapturePlan: TCapturePlan);
 var Board: TSketchboardForm;
 begin
   if ActiveBoard<>nil then begin
@@ -1002,6 +1183,7 @@ begin
   Board := TSketchboardForm.Create(Owner);
   try
     Board.FCapture := Capture;
+    Board.FCapturePlan := CapturePlan;
     Board.FUpdateArtwork := UpdateArtwork;
     // An empty Trackpad must still allow Open and New blank.
     try

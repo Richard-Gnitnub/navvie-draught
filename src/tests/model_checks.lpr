@@ -106,6 +106,149 @@ begin
   end;
 end;
 
+function DrawingWithTrack(const Track: string): string;
+begin
+  Result := StringReplace(Prefix, '"track":null', '"track":' + Track, []) + ']}';
+end;
+
+procedure CheckCombinedFrame;
+const
+  Lone = '{"version":2,"content":"combined","extent":"control","diagram":false,' +
+    '"members":["Control"],"bounds":[0,0,1000,0],"sleepers":[],"rails":[[[0,0],[1000,0]]]}';
+var
+  Drawing: string;
+begin
+  // Only the control remains after withdrawing the last stored template.
+  Drawing := DrawingWithTrack(Lone);
+  ParseDrawing(Drawing).Free;
+  RejectDrawing(StringReplace(Drawing,'"control"','"background"',[]));
+  RejectDrawing(StringReplace(Drawing,'"control"','"group"',[]));
+  RejectDrawing(StringReplace(Drawing,'[0,0,1000,0]','[0,0,1,0]',[]));
+  // After suppressing an exact copy, every drawn path is a background path.
+  Drawing := StringReplace(Drawing,'"control"','"background"',[]);
+  Drawing := StringReplace(Drawing,'"Control"','"1 (ID 41)"',[]);
+  ParseDrawing(Drawing).Free;
+  RejectDrawing(StringReplace(Drawing,'[0,0,1000,0]','[0,0,1001,0]',[]));
+  // The suppressed control exactly matches the only stored template.
+  Drawing := StringReplace(Drawing,'"background"','"control"',[]);
+  ParseDrawing(Drawing).Free;
+  RejectDrawing(StringReplace(Drawing,'[0,0,1000,0]','[0,0,1,0]',[]));
+  // A timber-only background cannot use the control rail to qualify for a fit.
+  Drawing := StringReplace(DrawingWithTrack(Lone),'["Control"]','["1 (ID 41)","Control"]',[]);
+  Drawing := StringReplace(Drawing,'"sleepers":[]','"sleepers":[[[0,0],[0,100],[50,100],[50,0]]]',[]);
+  ParseDrawing(Drawing).Free;
+  RejectDrawing(StringReplace(Drawing,'"control"','"background"',[]));
+end;
+
+procedure CheckDiagramFrame;
+const
+  Diagram = '{"version":2,"content":"group","extent":"selected","diagram":true,' +
+    '"members":["1 (ID 41)"],"bounds":[0,0,1000,300],"sleepers":[],' +
+    '"rails":[[[0,0],[1000,0]],[[0,200],[1000,200]]]}';
+var
+  Drawing: string;
+begin
+  // Hidden timbers can enlarge the fit. Both visible faces must fit inside it.
+  Drawing := DrawingWithTrack(Diagram);
+  ParseDrawing(Drawing).Free;
+  RejectDrawing(StringReplace(Drawing,'[0,0,1000,300]','[0,0,999,300]',[]));
+  RejectDrawing(StringReplace(Drawing,'[1000,200]','[0,200]',[]));
+  // A group fitted inside all backgrounds must cover a whole stock-rail pair.
+  Drawing := StringReplace(Drawing,'"group","extent":"selected"','"background","extent":"group"',[]);
+  Drawing := StringReplace(Drawing,'"1 (ID 41)"','"1 (ID 41)","2 (ID 42)"',[]);
+  Drawing := StringReplace(Drawing,'"rails":[','"rails":[[[0,-400],[1000,-400]],[[0,-200],[1000,-200]],',[]);
+  ParseDrawing(Drawing).Free;
+  RejectDrawing(StringReplace(Drawing,'[0,0,1000,300]','[0,-200,1000,0]',[]));
+end;
+
+procedure CheckGroupFrame;
+const
+  Group = '{"version":2,"content":"group","extent":"group","diagram":false,' +
+    '"members":["1 (ID 41)"],"bounds":[0,0,1000,200],"sleepers":[[[0,0],[0,300],[50,300],[50,0]]],' +
+    '"rails":[[[0,0],[1000,0]],[[0,200],[1000,200]]]}';
+var
+  Drawing: string;
+begin
+  // Fitting the same group in detail must include the projecting timber.
+  Drawing := DrawingWithTrack(Group);
+  RejectDrawing(Drawing);
+  ParseDrawing(StringReplace(Drawing,'[0,0,1000,200]','[0,0,1000,300]',[])).Free;
+  // All backgrounds can extend past the group, never exclude its timber.
+  Drawing := StringReplace(Drawing,'"extent":"group"','"extent":"background"',[]);
+  RejectDrawing(Drawing);
+  ParseDrawing(StringReplace(Drawing,'[0,0,1000,200]','[-50,0,1000,400]',[])).Free;
+  // Independent rectangles may crop the drawing, but need area.
+  Drawing := StringReplace(Drawing,'"background"','"boundary"',[]);
+  ParseDrawing(StringReplace(Drawing,'[0,0,1000,200]','[10,20,30,40]',[])).Free;
+  RejectDrawing(StringReplace(Drawing,'[0,0,1000,200]','[0,0,0,200]',[]));
+  Drawing := StringReplace(Drawing,'"boundary"','"shapes"',[]);
+  RejectDrawing(StringReplace(Drawing,'[0,0,1000,200]','[0,0,1000,0]',[]));
+end;
+
+procedure CheckPlanFrame;
+const
+  Curves = '{"version":2,"content":"combined","extent":"control","diagram":false,' +
+    '"members":["1 (ID 41)","Control"],"bounds":[0,0,240000,40000],"sleepers":[],' +
+    '"rails":[[[0,0],[217800,72600],[435600,0]],[[0,0],[120000,40000],[240000,0]]]}';
+var
+  Doc, Plan, Reopened: TJSONObject;
+  P: TJSONArray;
+  Drawing, Selected: string;
+begin
+  Drawing := DrawingWithTrack(Curves);
+  // A control fit can crop the background but cannot exceed both drawn curves.
+  RejectDrawing(StringReplace(Drawing,'[0,0,240000,40000]','[-1,0,240000,40000]',[]));
+  RejectDrawing(StringReplace(Drawing,'[0,0,240000,40000]','[0,0,1,40000]',[]));
+  // A frame that contains only the control cannot serve as the background fit.
+  RejectDrawing(StringReplace(Drawing,'"control"','"background"',[]));
+  Selected := StringReplace(Drawing,'"control"','"group"',[]);
+  RejectDrawing(Selected);
+  // The second curve fits this group frame only when it is stored.
+  Selected := StringReplace(Selected,'"Control"','"2 (ID 42)"',[]);
+  Selected := StringReplace(Selected,'"combined"','"background"',[]);
+  ParseDrawing(Selected).Free;
+  RejectDrawing(StringReplace(Selected,'[0,0,240000,40000]','[0,0,1,40000]',[]));
+  // Fitting both drawn curves cannot keep the smaller control frame.
+  Selected := StringReplace(Drawing,'"control"','"selected"',[]);
+  RejectDrawing(Selected);
+  Selected := StringReplace(Selected,'[0,0,240000,40000]','[0,0,435600,72600]',[]);
+  ParseDrawing(Selected).Free;
+  RejectDrawing(StringReplace(Selected,'"1 (ID 41)"','"Control"',[]));
+  // A control-only snapshot cannot include a stored template.
+  RejectDrawing(StringReplace(Selected,'"combined"','"control"',[]));
+  RejectDrawing(StringReplace(Drawing,'"combined"','"control"',[]));
+  // A stored-only selection may fit to the control but cannot list it.
+  RejectDrawing(StringReplace(Drawing,'"combined"','"group"',[]));
+  RejectDrawing(StringReplace(Drawing,'"combined"','"background"',[]));
+  Doc := NewDrawing(270,180);
+  Plan := GetJSON(Curves) as TJSONObject;
+  try
+    // Explicitly applying a different frame must refit an already linked plan.
+    Doc.Arrays['items'].Add(GetJSON(Title));
+    Reopened := GetJSON(TrackJSON) as TJSONObject;
+    try
+      RefreshTrack(Doc,Reopened);
+    finally
+      Reopened.Free;
+    end;
+    RefreshTrack(Doc,Plan,True);
+    Assert(Doc.Arrays['items'].Objects[0].Arrays['points'].Arrays[0].Integers[0] = 50);
+    P := Doc.Arrays['placement'];
+    // The 2400 mm control spans 240 mm. The 4356 mm background must not set the scale.
+    Assert((Abs(P.Floats[0]-15)<1e-8) and (Abs(P.Floats[1]-110)<1e-8) and
+      (Abs(P.Floats[2]-0.1)<1e-10), 'Fit used drawn rails instead of control limits');
+    Reopened := ParseDrawing(Doc.AsJSON);
+    try
+      Assert(Reopened.Objects['track'].AsJSON = Plan.AsJSON, 'Lost selection on reopen');
+    finally
+      Reopened.Free;
+    end;
+  finally
+    Plan.Free;
+    Doc.Free;
+  end;
+end;
+
 procedure CheckRoundtrip;
 const
   Shift: TSBMatrix = (A: 1; B: 0; C: 0; D: 1; TX: 7; TY: 11);
@@ -188,6 +331,10 @@ begin
   ForceDirectories('build/model');
   CheckBadInput;
   CheckRefresh;
+  CheckPlanFrame;
+  CheckGroupFrame;
+  CheckDiagramFrame;
+  CheckCombinedFrame;
   CheckRoundtrip;
   CheckFailedSave;
   WriteLn('PASS  v1 validation, track fit and refresh, affine transforms, embedded image, UTF-8, interrupted save');

@@ -62,6 +62,16 @@ Closing the linked window hides it until you reopen it in the same session. **Ne
 
 **Save the drawing separately from the BOX file.** The files do not identify each other. When you reopen a drawing, use the corresponding plan and check the origin and scale. Normal Templot exit and replacing a drawing prompt you about unsaved changes.
 
+### Choose templates and fit
+
+In the linked editor, click **Templates…** before placing artwork. **Draw** selects all stored backgrounds, the current template group, the visible control alone or backgrounds and control together. The preview lists the storage numbers and IDs actually drawn. An exact control copy of a listed background appears only once.
+
+**Fit to** sets the frame independently. Check the X and Y limits in model millimetres. For example, choose **Backgrounds and control** in **Detail** and fit to **Control only** to keep both curves with the control setting the scale. Rails can extend beyond the frame and off the page. Choose **Control only** under **Draw** to isolate it.
+
+**Diagram** fills the space between each background template’s stock rails. For the control or a template missing either stock rail, choose **Use detail** to inspect the new preview or **Cancel** to keep the current drawing. If a frame or template is unavailable, choose another option or cancel and prepare the missing input in Templot. Sketchboard never stores a template for you.
+
+**Apply and fit** changes the track and its placement in one Undo step. Artwork stays at its paper coordinates, so check alignment after a new fit. **Refresh track** repeats the saved choices against the current plan and keeps the existing placement. To use new limits, preview and apply again.
+
 ## Draw and edit
 
 | Task | Controls |
@@ -97,7 +107,8 @@ Closing the linked window hides it until you reopen it in the same session. **Ne
 - `sbmodel.pas` handles validation, geometry, snapshots and file replacement. `sbpaint.pas` draws the page, projects artwork onto the Trackpad and exports PNG and PDF.
 - `.sketchboard` version 1 is UTF-8 JSON with five required fields. `version` is 1, `page` is [width,height] in millimetres, `track` is null or a snapshot, `placement` holds [originX,originY,scale] and `items` is an ordered array.
 - Optional `paper` settings store `colour`, four `margins` in left, top, right, bottom order, guide `spacing` in millimetres and independent `guides` and `snap` flags. Without them the page is white with 5 mm margins, 20 mm spacing and both switches off. Older builds that enforce exactly five fields cannot read drawings with these settings.
-- A snapshot has `version` 1, `rails` and `sleepers`. Each path contains integer [x,y] points in hundredths of a model millimetre with Y upwards. Paper coordinates start at the top left. They are [originX + x × scale / 100, originY − y × scale / 100]. Artwork with `behind` true draws before the track.
+- The original snapshot has `version` 1, `rails` and `sleepers`. Each path contains integer [x,y] points in hundredths of a model millimetre with Y upwards. Paper coordinates start at the top left. They are [originX + x × scale / 100, originY − y × scale / 100]. Artwork with `behind` true draws before the track.
+- Applying a template selection saves a version 2 snapshot inside the same version 1 drawing. It adds `content`, `extent`, `diagram`, `members` and `bounds` [left,bottom,right,top] in the same model units. The standalone editor can reopen and render it. Older builds that require a version 1 snapshot cannot read it. Keep a separate copy for those builds.
 - Each item has a `kind`. Optional `transform` [a,b,c,d,tx,ty] maps a local point to [a×x+c×y+tx,b×x+d×y+ty]. The default is identity. Group children inherit their parent's transform and opacity. Colour values use #RRGGBB or `none`. Opacity is 0 to 1.
 - A `line`, `rect` or `ellipse` has two `points`, a `curve` three and a `polygon` at least three. Styles include `stroke`, `width` in mm and `fill`. A `text` item has one top-left point, `text`, `font`, `size` in points and optional `bold`. An `image` has opposite corners and base64 `data`. A `group` has nested `items`.
 
