@@ -25,7 +25,8 @@ def git(at, *args):
     subprocess.run(['git', '-C', at, *args], check=True, capture_output=True)
 
 with tempfile.TemporaryDirectory() as tmp:
-    root = Path(tmp)
+    root = Path(tmp) / 'pycharm'
+    root.mkdir()
     repo = root / 'main'
     repo.mkdir()
     git(repo, 'init', '-b', 'main')
@@ -65,12 +66,178 @@ with tempfile.TemporaryDirectory() as tmp:
             assert 'Traceback' not in p.stderr and p.stderr.strip(), p.stderr
         return p.stdout
 
-    run('status', success=False)
-    run('select', repo)
-    assert 'main' in run('status')
-
     git(repo, 'config', 'navvie.ide', root)
     tip = subprocess.check_output(['git', '-C', repo, 'rev-parse', 'HEAD'], text=True).strip()
+
+    # Neither target may fall back to main or a previous build.
+    projects = [root / 'Sketchboard/sketchboard.lpi', root / 'Templot5/OpenTemplot2026_564.lpi']
+    projects[0].touch()
+    (root / 'Sketchboard/build').mkdir()
+    (root / 'Templot5/TEMPLOT5_OUTPUT').mkdir()
+    builder = tools / 'lazbuild.local'
+    builder.write_text('''#!/bin/sh
+set -eu
+echo "$2" >> tools/calls
+test "$1" = --build-all
+case "$2" in
+    */Sketchboard/sketchboard.lpi) echo standalone > Sketchboard/build/sketchboard
+        chmod +x Sketchboard/build/sketchboard ;;
+    */Templot5/OpenTemplot2026_564.lpi) cp Templot5/open_sketchboard.inc Templot5/TEMPLOT5_OUTPUT/templot_5.exe ;;
+    *) exit 1 ;;
+esac
+''')
+    builder.chmod(0o755)
+
+    def targets(at=task, *, reject=False):
+        result = subprocess.run(['python3', '-B', SOURCE / 'evidence.py', 'targets'],
+                                cwd=at, capture_output=True, text=True)
+        if reject:
+            assert result.returncode and 'PASS' not in result.stdout, result
+            assert result.stderr.startswith('Evidence unavailable: '), result
+        else:
+            assert not result.returncode and f'PASS targets {tip}' in result.stdout, result
+        return result.stdout
+
+    calls = tools / 'calls'
+    calls.touch()
+    binaries = [root / 'Sketchboard/build/sketchboard', root / 'Templot5/TEMPLOT5_OUTPUT/templot_5.exe']
+    receipts = [tools / (p.name + '.json') for p in projects]
+
+    def reject_builds():
+        before = calls.read_bytes()
+        run('status', success=False)
+        for project, binary, receipt in zip(projects, binaries, receipts):
+            assert binary.exists() and receipt.exists()
+            run('build', project, success=False)
+            assert not binary.exists() and not receipt.exists(), 'Stale output survived failed selection'
+        assert calls.read_bytes() == before, 'Builder called after selection failure'
+
+    for output in binaries + receipts:
+        output.write_text('old')
+    reject_builds()
+    run('select', repo)
+    assert 'main' in run('status')
+    run('select', task)
+    for project in projects:
+        run('build', project)
+    assert calls.read_text().splitlines() == list(map(str, projects))
+    git(task, 'branch', '-m', 'renamed')
+    run('select', root, success=False)
+    reject_builds()
+    assert (root / 'active').resolve() == task
+    run('select', task)
+    assert 'renamed' in run('status')
+    for project in projects:
+        run('build', project)
+
+    configs = root.parent / '.idea/runConfigurations'
+    configs.mkdir(parents=True)
+    bridge = tools / 'templot'
+    bridge.write_text('#!/bin/sh\nexit 1\n')
+    bridge.chmod(0o755)
+    for folder, title, entry, launch in [
+            ('Sketchboard', 'Sketchboard', 'sketchboard.lpi', 'Sketchboard/build/sketchboard'),
+            ('Templot5', 'Templot 5', 'OpenTemplot2026_564.lpi', 'tools/templot')]:
+        (configs / (folder + '.xml')).write_text(f'''<component name="ProjectRunConfigurationManager">
+<configuration name="{title}" default="false" factoryName="Program" type="FreePascalProgramConfiguration">
+  <option name="backend" value="LAZBUILD"/>
+  <option name="entryFile" value="$PROJECT_DIR$/pycharm/{folder}/{entry}"/>
+  <option name="workingDirectory" value="$PROJECT_DIR$/pycharm/{folder}"/>
+  <option name="executable" value="$PROJECT_DIR$/pycharm/{launch}"/>
+  <method v="2"/>
+</configuration></component>''')
+    targets()
+
+    wine = tools / 'prefix/drive_c/TEMPLOT_DEV/templot_5.exe'
+    wine.parent.mkdir(parents=True)
+    wine.write_bytes(b'earlier run')
+    output = targets()
+    assert 'Wine runtime ' + hashlib.sha256(b'earlier run').hexdigest() in output
+    compiled = binaries[1]
+    expected = hashlib.sha256(b'baseline').hexdigest()
+    assert f'Compiled Templot5/TEMPLOT5_OUTPUT/templot_5.exe {expected}' in output
+    wine.write_text('baseline')
+    compiled.write_text('modified')
+    targets(reject=True)
+    compiled.write_text('baseline')
+    assert f'Wine runtime {expected}' in targets()
+    wine.unlink()
+    assert 'Wine runtime absent' in targets()
+
+    bridge.chmod(0o644)
+    targets(reject=True)
+    bridge.chmod(0o755)
+    # Multiple run steps can replace the built executable before launch.
+    path = configs / 'Templot5.xml'
+    settings = path.read_text()
+    path.write_text(settings.replace('<method v="2"/>', '<method v="2"><option name="Other"/></method>'))
+    targets(reject=True)
+    path.write_text(settings)
+    configurations = [configs / 'Sketchboard.xml', configs / 'Templot5.xml']
+    for path in [*configurations, *projects, bridge, *receipts]:
+        stale = path.with_suffix('.old')
+        path.rename(stale)
+        path.symlink_to(stale)
+        targets(reject=True)
+        path.unlink()
+        stale.rename(path)
+
+    state = tools / 'selected.json'
+    original = state.read_bytes()
+    selected = json.loads(original)
+    state.write_text(json.dumps([*selected[:-1], float(selected[-1])]))
+    targets(reject=True)
+    state.write_bytes(original)
+    for target, extra in [('Sketchboard', ['sketchboard.lpr', 'examples']),
+                          ('Templot5', ['host/open_sketchboard.inc'])]:
+        for name in [*units, *extra]:
+            link = root / target / Path(name).name
+            right = link.readlink()
+            link.unlink()
+            link.symlink_to(repo / 'src' / name)
+            targets(reject=True)
+            link.unlink()
+            link.symlink_to(right)
+    targets()
+
+    for config in configurations:
+        xml = config.read_text()
+        for field in ('entryFile', 'workingDirectory', 'executable', 'backend'):
+            option = f'name="{field}" value="'
+            assert xml.count(option) == 1
+            config.write_text(xml.replace(option, option + 'old/'))
+            targets(reject=True)
+        config.write_text(xml.replace('<method', '<option name="entryFile" value="old"/><method'))
+        targets(reject=True)
+        config.write_text(xml)
+
+    # The same commit and valid receipts are insufficient when another tree is selected.
+    targets(repo, reject=True)
+    for name in [*units, 'sketchboard.lpr', 'host/open_sketchboard.inc']:
+        path = task / 'src' / name
+        path.write_text('new input')
+        targets(reject=True)
+        path.write_text('baseline')
+    targets()
+
+    for receipt in receipts:
+        good = receipt.read_bytes()
+        build = json.loads(good)
+        for key, value in [('project', 'wrong.lpi'), ('commit', '0' * 40),
+                           ('inputs', {}), ('executable', 'f' * 64)]:
+            receipt.write_text(json.dumps({**build, key: value}))
+            targets(reject=True)
+        for i, wrong in enumerate([str(repo), 'main', str(repo / '.git'), -1]):
+            identity = build['selection'].copy()
+            identity[i] = wrong
+            receipt.write_text(json.dumps(dict(build, selection=identity)))
+            targets(reject=True)
+        receipt.write_bytes(b'{"commit":"previous",' + good[1:])
+        targets(reject=True)
+        receipt.write_bytes(good)
+    targets()
+    git(task, 'branch', '-m', 'feature')
+    run('select', repo)
 
     def snapshot():
         return {p: (p.lstat().st_ino, p.lstat().st_mtime_ns, p.lstat().st_mode,

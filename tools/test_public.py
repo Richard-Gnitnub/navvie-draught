@@ -291,6 +291,46 @@ def test_preserved_builds(run, outputs, tmp, tool):
     with damaged_file(receipt, b'changed'):
         assert not accepts(pin)
     assert all(path.read_bytes() == data for path, data in receipts.items())
+    # Even a matching receipt and inventory cannot make an empty binary a build.
+    native = 'Sketchboard/build/sketchboard'
+    first = saved / 'sketchboard.lpi.json'
+    empty = details(b'')
+    changed = dict(json.loads(receipts[first]), executable=empty['sha256'])
+    with damaged_file(new / native, b''), damaged_file(first, json.dumps(changed).encode()):
+        record['applications'][native] = empty
+        assert not accepts(seal()), 'Empty application with matching receipt accepted'
+    record['applications'][native] = details((new / native).read_bytes())
+    assert accepts(seal()), 'Restored binaries rejected'
+    with damaged_file(builds / target, b''), damaged_file(
+            saved / 'win64', win64.replace(win['sha256'], empty['sha256']).encode()):
+        record['outputs'][target] = empty
+        assert not accepts(seal()), 'Empty standalone Win64 executable accepted'
+    record['outputs'][target] = win
+    assert accepts(seal()), 'Restored Win64 outputs rejected'
+    # Old runs have no target summary. New summaries must agree with both receipts.
+    summary = (f"Compiled {native} {record['applications'][native]['sha256']}\n"
+               f"Compiled {host} {record['applications'][host]['sha256']}\n"
+               f"Wine runtime absent\nPASS targets {source['commit']}\n")
+    log = saved / 'log'
+    original = log.read_bytes()
+    with damaged_file(log, original + summary.encode()):
+        assert accepts(seal()), 'Consistent live build results rejected'
+    for value in (source['commit'], record['applications'][host]['sha256'],
+                  record['applications'][native]['sha256']):
+        with damaged_file(log, original + summary.replace(value, '0' * len(value)).encode()):
+            assert not accepts(seal()), 'Contradictory target result accepted'
+    with damaged_file(log, original + summary.encode() * 2):
+        assert not accepts(seal()), 'Repeated target results accepted'
+    assert accepts(seal()), 'Older build without a summary rejected'
+    identity_path = saved / 'identity.json'
+    with damaged_file(identity_path, b'{"source":{},' + identity_path.read_bytes()[1:]):
+        assert not accepts(seal()), 'Ambiguous recorded identity accepted'
+    seal()
+    manifest = saved / 'record.json'
+    raw = b'{"applications":{},' + manifest.read_bytes()[1:]
+    with damaged_file(manifest, raw):
+        assert not accepts(sha256(raw).hexdigest()), 'Ambiguous application inventory accepted'
+    assert accepts(seal()), 'Original identity and application inventory rejected'
     print('PASS preserved binary mapping and unchanged receipts')
     with damaged_file(saved / 'log', build_log + archive_ok):
         assert not accepts(seal()), 'Missing 564g archive identity accepted'

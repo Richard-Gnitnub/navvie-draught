@@ -26,6 +26,22 @@ Use a separate [patched 564g host](../src/host/README.md) in `$ide/Templot5` and
 3. Select the task. In the saved **Sketchboard** and **Templot 5** configurations, use **Run**, then **Debug** with breakpoints at `sketchboard.lpr` line 10 and `OpenTemplot2024.lpr` line 184 respectively. Set breakpoints through the target folders. Step over with F8 and resume with F9. The reference host uses the local Wine and GDB bridge. Confirm the selection after restarting PyCharm.
 4. On the Trackpad choose **Sketchboard**, place scenery and choose **Back to Trackpad**. Verify the artwork returns beside the same rails. Reopen and check the objects are editable. Keep these interactive checks separate from automated results.
 
+### Verify both PyCharm builds
+
+Before changing selection, preserve the binaries, original receipts and build logs privately. Follow the [selection and restart procedure](../.agents/skills/navvie-worktree/SKILL.md#verify-the-source-before-changes) only with authorisation. Stop if selection fails, even when an earlier selection is still valid. Never launch the previous binaries as a fallback.
+
+After both adapter builds, run the following from the intended public checkout with no build or selection in progress.
+
+```sh
+python3 -B tools/evidence.py targets
+```
+
+Require exit zero and `PASS targets` with the intended full commit. Check local edits separately. The command uses local Git setting `navvie.ide` and requires the matching installed selector. It checks the two saved Free Pascal Program configurations under the workspace's `.idea/runConfigurations`, including the project, working directory, LazBuild backend and launcher. Sketchboard runs the native output. Templot 5 runs the local `tools/templot` bridge. Keep the saved files named `Sketchboard.xml` and `Templot5.xml` with project-relative paths and no additional before-launch actions.
+
+The selector checks all 13 links and the host pins. The verifier compares the root, branch, Git directory, inode, commit and seven source hashes with both original receipts. Compare the two compiled hashes with the fresh build. The separately reported Wine runtime copy can be absent or left from a previous session. It cannot replace a compiled executable or establish a live test result.
+
+`tools/check-all` also checks the live pair and both Win64 outputs. For an earlier full build use [the original record digest and relocation mappings](../src/VERIFICATION.md#recover-a-verification-run). A successful archive check covers only that recorded build. Report compilation, interactive Run, Debug and live Templot behaviour separately.
+
 ## Inspect worktrees
 
 Use a trusted checkout on Linux with the repository-local `navvie.ide` setting pointing to the absolute path of the [configured PyCharm workspace](#configure-an-existing-development-workspace). Fetch and verify the approved origin separately. Use the full freshly verified main commit and each task's independently recorded absolute path, branch and full commit. Repeat `--expect` for each linked checkout.
