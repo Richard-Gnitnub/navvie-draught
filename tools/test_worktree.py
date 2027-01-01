@@ -337,12 +337,26 @@ with tempfile.TemporaryDirectory() as tmp:
     assert test['test'] == evidence and 'unmerged commits' in test['blockers']
     assert 'eligible' not in completed
 
-    # Neither status scan reports this staged edit. The index still differs from the restored tree.
     example.write_text('staged')
     git(finished, 'add', example)
+    staged = json.loads(retirement(*proof, head=restored))
+    active, = [row for row in staged['worktrees'] if row['path'] == str(finished)]
+    assert active['classification'] == 'active' and active['tracked'] == 1
+    assert 'local changes' in active['blockers'] and 'eligible' not in staged
+
+    # Neither status scan reports this staged edit. The index still differs from the restored tree.
     silent.write_text(omit_status)
     silent.chmod(0o755)
     retirement(*proof, head=restored, success=False)
+
+    # Both scans can also stop after the first of two staged changes.
+    stage.write_text('also staged')
+    git(finished, 'add', stage)
+    silent.write_text('#!/bin/sh\ncase "$*" in *finished*status*) "$REAL_GIT" "$@" | head -z -n 1; exit;; esac\n'
+                      'exec "$REAL_GIT" "$@"\n')
+    retirement(*proof, head=restored, success=False)
+    git(finished, 'restore', '--staged', '--worktree', stage)
+    silent.write_text(omit_status)
     git(finished, 'restore', '--staged', '--worktree', example)
     for name in ('draft.pas', 'remaining.BOX'):
         hidden = finished / name

@@ -168,7 +168,6 @@ def completed_test(row, proof, target):
     original = git('.', 'rev-parse', '--verify', record['baseline'] + '^{tree}')
     require(re.fullmatch(rb'[0-9a-f]{40}\n', original) and
             original == git('.', 'rev-parse', '--verify', row['head'] + '^{tree}'), 'test did not restore baseline')
-    git(row['path'], 'diff-index', '--quiet', '--cached', row['head'], '--')
     return record
 
 
@@ -231,9 +230,15 @@ def inspect(path, branch, head, flags, common, target, expected, selected, proof
             require(not primary and branch and not row['ancestor'], 'expected an unmerged test branch')
             row['test'] = completed_test(row, proof[1:], target)
             if blockers == ['unmerged commits']:
+                git(path, 'diff-index', '--quiet', '--cached', head, '--')
                 require(not local_files(path), 'unaccounted local files')
                 row['classification'] = 'completed test'
             else:
+                # A visible edit must not mask a staged path omitted by both status scans.
+                staged = {item[3:] for item in records if item[:1] in (b'M', b'T', b'D', b'A')}
+                changed = git(path, 'diff-index', '--cached', '--name-only', '--no-renames',
+                              '--ita-invisible-in-index', '-z', head, '--')
+                require(set(nul_records(changed)) == staged, 'incomplete staged changes')
                 row['classification'] = 'active'
         elif not primary:
             row['classification'] = 'active' if blockers else 'integrated'
