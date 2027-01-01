@@ -725,9 +725,32 @@ esac
     retirement(*final, *proof, *approval, head=restored, success=False)
     (storage / drawing.name).rename(root / drawing.name)
     assert retirement(*final, *proof, *approval, head=restored) == eligible
+
+    # A completed test with a drawing needs its own preservation record and approval.
+    drawing = finished / 'scratch/scene.sketchboard'
+    drawing.parent.mkdir()
+    drawing.write_bytes(b'fictional scene')
+    report = json.loads(retirement(*proof, head=restored))
+    active, = [row for row in report['worktrees'] if row['path'] == str(finished)]
+    assert active['classification'] == 'active' and active['ignored'] == 1
+    assert 'preserve ignored files' in active['blockers'] and 'eligible' not in report
+    inventory = retirement('--inventory', finished, storage, head=restored)
+    assert set(json.loads(inventory)['files']) == {'scratch/scene.sketchboard'}
+    final = ('--before', finished, storage, hashlib.sha256(inventory).hexdigest())
+    drawing.parent.rename(storage / 'scratch')
+    retirement(*final, *proof, *approval, head=restored, success=False)
+    renewed = dict(authority, inventory_sha256=final[-1])
+    approval = ('--authority', *pinned('renewed.json', renewed))
+    preserved = storage / 'scratch/scene.sketchboard'
+    preserved.rename(root / drawing.name)
+    retirement(*final, *proof, *approval, head=restored, success=False)
+    (root / drawing.name).rename(preserved)
+    eligible = retirement(*final, *proof, *approval, head=restored)
+    assert json.loads(eligible)['eligible'] == str(finished)
     git(repo, '-c', 'core.fsmonitor=false', '-c', 'core.trustctime=true', 'worktree', 'remove', finished)
     post_test = ('--after', finished, hashlib.sha256(eligible).hexdigest())
     assert json.loads(retirement(*post_test))['retired'] == str(finished)
+    assert preserved.read_bytes() == b'fictional scene'
     git(repo, 'update-ref', 'refs/heads/finished', tip, restored)
     retirement(*post_test, success=False)
     git(repo, 'update-ref', 'refs/heads/finished', restored, tip)

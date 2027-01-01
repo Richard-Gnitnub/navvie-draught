@@ -591,9 +591,9 @@ with tempfile.TemporaryDirectory() as tmp:
         print('PASS rejected', case)
         return evidence
 
-    def damage(path, data, status):
+    def damage(path, data, status, log_line=None):
         with damaged_file(repo / path, data):
-            reject(path, status)
+            reject(path, status, log_line=log_line)
 
     def assert_hidden(name, **options):
         status = subprocess.check_output(['git', 'status', '--porcelain', '--', name],
@@ -766,31 +766,47 @@ exec "$REAL_GIT" "$@"
     results = (repo / 'tools/results.txt').read_bytes()
     damage('tools/results.txt', results.split(b'\n', 1)[1], 'FAIL manifest')
 
-    def reject_guidance(path, before, after):
+    def reject_guidance(path, before, after, log_line=None):
         original = (repo / path).read_bytes()
         assert original.count(before) == 1, path
-        damage(path, original.replace(before, after), 'FAIL safeguards')
+        damage(path, original.replace(before, after), 'FAIL safeguards', log_line)
 
-    damage('.agents/skills/navvie-editor/SKILL.md', None, 'FAIL safeguards')
-    reject_guidance('AGENTS.md', b'$navvie-verify', b'$navvie-other')
-    reject_guidance('AGENTS.md', b'Record exact revision', b'TODO')
-    reject_guidance('AGENTS.md', b'Require explicit approval each time and ', b'Require ')
+    # On pinned guides a digest mismatch must never stand in for a specific refusal.
+    editor = '.agents/skills/navvie-editor/SKILL.md'
+    templot = '.agents/skills/navvie-templot/SKILL.md'
+    damage(editor, None, 'FAIL safeguards', 'Expected the five project skills')
+    reject_guidance('AGENTS.md', b'$navvie-verify', b'$navvie-other', 'Check root rule for $navvie-verify')
+    reject_guidance('AGENTS.md', b'Use linked sections as needed or if a skill is missing.', b'',
+                    'Check approved wording in AGENTS.md')
+    reject_guidance('AGENTS.md', b'Record exact revision', b'TODO', 'Check root rule for Record exact revision')
+    reject_guidance('AGENTS.md', b'Require explicit approval each time and ', b'Require ',
+                    'Check root rule for $navvie-publish')
     route = b'[relevant checks](src/VERIFICATION.md)'
-    reject_guidance('AGENTS.md', route, b'`' + route + b'`')
-    reject_guidance('AGENTS.md', route, b'!' + route)
-    reject_guidance('.agents/skills/navvie-templot/SKILL.md', b'Never infer a real host pass', b'Infer a pass')
-    reject_guidance('.agents/skills/navvie-editor/SKILL.md', b'description:', b'description')
-    reject_guidance('.agents/skills/navvie-templot/SKILL.md', b'name: navvie-templot', b'name: navvie-editor')
+    reject_guidance('AGENTS.md', route, b'`' + route + b'`', 'Invalid links in AGENTS.md')
+    reject_guidance('AGENTS.md', route, b'!' + route, 'Invalid links in AGENTS.md')
+    reject_guidance(templot, b'Never infer a real host pass', b'Infer a pass',
+                    'Missing procedure safeguard: navvie-templot')
+    reject_guidance(editor, b'description:', b'description', 'Invalid skill metadata or title: navvie-editor')
+    reject_guidance(templot, b'name: navvie-templot', b'name: navvie-editor',
+                    'Invalid skill metadata or title: navvie-templot')
+    reject_guidance(editor, b'Skip Templot setup', b'Require Templot setup', f'Check approved wording in {editor}')
+    reject_guidance(templot, b'Refuse requests', b'Accept requests', f'Check approved wording in {templot}')
     reject_guidance('.agents/skills/navvie-verify/SKILL.md', b'choose checks', b'place icons')
+    reject_guidance('.agents/skills/navvie-verify/SKILL.md', b'a rotated PDF or other ', b'')
+    reject_guidance('.agents/skills/navvie-verify/SKILL.md', b', or resume work from saved evidence', b'')
+    reject_guidance('.agents/skills/navvie-verify/SKILL.md', b'#build-and-debug-both-targets', b'#retire-a-task-worktree')
+    reject_guidance('.agents/skills/navvie-worktree/SKILL.md', b'or retiring them', b'or listing them')
+    reject_guidance('.agents/skills/navvie-worktree/SKILL.md', b'#verify-a-completed-test', b'#choose-a-source-tree')
+    reject_guidance('.agents/skills/navvie-publish/SKILL.md', b'#report-each-check', b'#choose-the-checks')
     reject_guidance('.agents/skills/navvie-publish/SKILL.md', b'licensing/README.md', b'licensing/absent.md')
     reject_guidance('.agents/skills/navvie-verify/SKILL.md', b'#match-the-change-to-its-checks', b'#absent')
-    reject_guidance('AGENTS.md', b'](README.md)', b'] (missing.md)')
-    reject_guidance('AGENTS.md', b'](README.md)', b'](missing/../README.md)')
+    reject_guidance('AGENTS.md', b'](README.md)', b'] (missing.md)', 'Invalid links in AGENTS.md')
+    reject_guidance('AGENTS.md', b'](README.md)', b'](missing/../README.md)', 'Invalid public target in AGENTS.md')
     reject_guidance('.agents/skills/navvie-worktree/SKILL.md', b'# PyCharm and linked worktrees', b'#  ')
     reject_guidance('src/VERIFICATION.md', b'### GitHub Actions', b'```md\n### GitHub Actions\n```')
     marker = b'/ho' + b'me/example/fictional'
-    reject_guidance('AGENTS.md', b'Navvie Draught', marker)
-    reject_guidance('.agents/skills/navvie-editor/SKILL.md', b'# Open Sketchboard editor', b'# ' + marker)
+    reject_guidance('AGENTS.md', b'Navvie Draught', marker, 'Private marker in AGENTS.md')
+    reject_guidance(editor, b'# Open Sketchboard editor', b'# ' + marker, f'Private marker in {editor}')
     for phrase in ('blocked reviews', 'formal review decision', 'CodeRabbit’s approval notice',
                    'Always recheck formal approval', 'If the head changed, reassess all evidence',
                    'dismiss a review', 'weaken branch protection'):

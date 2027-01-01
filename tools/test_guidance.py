@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Validate the public project guidance, without loading private settings."""
+from hashlib import sha256
 import os
 from pathlib import Path
 import re
@@ -10,6 +11,12 @@ ROOT = Path(__file__).resolve().parents[1]
 SKILLS = ROOT / '.agents/skills'
 # Use the guard's public patterns without calling its private policy loader.
 PRIVATE = run_path(str(ROOT / 'tools/check-publication'))['PRIVATE']
+# Complete wording from the approved guides at 3a4d158. Review any change independently.
+APPROVED = {
+    'AGENTS.md': '5f723ecf54986e62fdb6f2386e3aa3cbbbe9b02ec77fd17576717f5164e91a27',
+    '.agents/skills/navvie-editor/SKILL.md': '05c98d257f3bbd81480d46faa235767917f62a5bc72c7918d59193218fb05584',
+    '.agents/skills/navvie-templot/SKILL.md': 'd94f77ea367c7190614242aa04299d6310a0afae81c0d5218c41c79afb57034e',
+}
 CODE_OR_COMMENT = re.compile(r'(`+|~{3,}).*?\1|<!--.*?-->', re.DOTALL)
 # Check each selection cue, root fallback and a key safeguard in the procedure.
 ROUTES = {
@@ -87,6 +94,15 @@ def main():
         require(header and header[1] == name, f'Invalid skill metadata or title: {name}')
         require(cue in header[2] and header[2] not in descriptions, f'Check the description for {name}')
         require(safeguard in text[header.end():], f'Missing procedure safeguard: {name}')
+        if name == 'navvie-worktree':
+            require('retiring them' in header[2], 'Missing retirement route')
+            require('[verify the completed test](../../../tools/README.md#verify-a-completed-test)' in text,
+                    'Check the completed test link')
+        if name == 'navvie-verify':
+            require('investigate a rotated PDF' in header[2], 'Missing PDF investigation route')
+            require('resume work from saved evidence' in header[2], 'Missing evidence reuse route')
+            require('[build receipts](../navvie-worktree/SKILL.md#build-and-debug-both-targets)' in text,
+                    'Check the build receipt link')
         if name == 'navvie-publish':
             require('blocked reviews' in header[2], 'Missing blocked review route')
             review = text.partition('\n## Before requesting another review\n')[2].split('\n## ', 1)[0]
@@ -99,6 +115,8 @@ def main():
                            'If the head changed, reassess all evidence', 'permission to merge'):
                 require(phrase in review, f'Missing review safeguard: {phrase}')
             procedure = CODE_OR_COMMENT.sub('', text).partition('\n## After a merge\n')[2].split('\n## ')[0]
+            require('[verification evidence](../navvie-verify/SKILL.md#report-each-check)' in procedure,
+                    'Check the delivery evidence link')
             controls = ('every acceptance criterion', 'explicit authority for that ticket', 'Recheck its state',
                         'remaining prerequisites', 'no implementation authority')
             require('post-merge ticket checks' in header[2] and all(term in procedure for term in controls),
@@ -107,6 +125,8 @@ def main():
             require(diff in (ROOT / 'tools/README.md').read_text(encoding='utf-8').splitlines(),
                     'Check the unmodified first-parent diff command')
         descriptions.add(header[2])
+    for path, digest in APPROVED.items():
+        require(sha256((ROOT / path).read_bytes()).hexdigest() == digest, f'Check approved wording in {path}')
     for suite, expected in (
             ('review', b'PASS review decisions, blockers, deferrals and head changes\n'),
             ('delivery', b'PASS owner merge, delivery evidence, closure readback and remaining prerequisites\n')):
