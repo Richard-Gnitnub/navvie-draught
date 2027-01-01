@@ -14,6 +14,6 @@ Every imported drawing must carry a migration report with the original filename,
 
 Explain all limitations before the owner accepts partial recovery. Allow cancellation and reject unsafe input. In either case, keep the current drawing intact.
 
-Only complete migration satisfies acceptance. Independently check editable structure, measurements, rendered output and migration reports across all 23 historical inputs, covering all 19 stored classes and their descendants. Retain the failure tests, including incorrect source digests and hidden or lost warnings. A recovery test can pass even when migration is incomplete.
+Only complete migration satisfies acceptance. Independently check editable structure, measurements, rendered output and migration reports across all 23 historical inputs, covering all 19 stored classes and their descendants. Retain the existing failure tests and add tests for incorrect source digests and hidden or lost warnings. A recovery test can pass even when migration is incomplete.
 
 Compare each release against frozen, independently verified historical evidence. Reserve isolated legacy applications for investigating gaps or discrepancies.
