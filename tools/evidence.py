@@ -247,8 +247,21 @@ def check_results(run, mode):
 
 
 def check_pdf(run):
+    def report_lines(name):
+        path = run / name
+        if not path.is_file():
+            raise ValueError('missing report ' + name)
+        report = path.read_bytes().decode()
+        if not report:
+            raise ValueError('empty report ' + name)
+        lines = report.splitlines()
+        # Require plain LF-delimited text so grep, awk and Python see the same records.
+        if '\0' in report or lines != report.removesuffix('\n').split('\n'):
+            raise ValueError(f'invalid {name} record separator')
+        return lines
+
     for name, size in (('landscape', '842 x 595'), ('portrait', '595 x 842')):
-        lines = (run / name).read_text().splitlines()
+        lines = report_lines(name)
         for key, value in [('Pages', '1'), ('Page rot', '0'), ('Page size', size + r' pts( +\(A4\))? *')]:
             fields = [line for line in lines if line.partition(':')[0].strip() == key]
             if len(fields) != 1 or not re.fullmatch(key + ': +' + value, fields[0]):
@@ -256,14 +269,16 @@ def check_pdf(run):
 
     counts = {'image': 0, 'smask': 0}
     numbers = set()
-    for line in (run / 'images').read_text().splitlines():
-        row = line.split()
+    for line in report_lines('images'):
+        row = re.split(r'[ \t]+', line.strip(' \t'))
         if not line.strip(' -') or row[:3] == ['page', 'num', 'type']:
             continue
-        if len(row) < 3 or row[0] != '1' or row[2] not in counts:
-            raise ValueError('unexpected PDF image or page')
+        if len(row) < 3 or not row[0].isdecimal() or row[2] not in counts:
+            raise ValueError('unexpected PDF image row')
         if not row[1].isdecimal() or int(row[1]) in numbers:
             raise ValueError('invalid or duplicate PDF image number')
+        if row[0] != '1':
+            raise ValueError(f'PDF {row[2]} on page {row[0]} at listing number {row[1]}, expected page 1')
         numbers.add(int(row[1]))
         counts[row[2]] += 1
     if counts != {'image': 20, 'smask': 20}:
@@ -347,6 +362,7 @@ def check_run(run, record, status):
     if status.decode().splitlines() != [
             *skipped, *('Running ' + stage for stage in stages), record['result']]:
         raise ValueError('incomplete or contradictory status')
+    check_pdf(run)
     for name in ('log', 'inputs', 'listed', 'notices', 'landscape', 'portrait', 'images', 'exports',
                  'colour.ppm', 'colour-right.ppm', 'colour-bottom.ppm'):
         if not record['reports'][name]['bytes']:
@@ -363,7 +379,6 @@ def check_run(run, record, status):
     check_results(run, mode)
     if mode != 'public':
         check_archive(run, log)
-    check_pdf(run)
     if mode == 'all':
         target = 'build/win64/sketchboard.exe'
         host = 'Templot5/TEMPLOT5_OUTPUT/templot_5.exe'
@@ -373,14 +388,29 @@ def check_run(run, record, status):
             raise ValueError('inconsistent Win64 outputs')
 
 
+def check_inventory(kind, expected, actual):
+    if not isinstance(expected, dict):
+        raise ValueError(f'invalid {kind} inventory')
+    for name in sorted(actual.keys() | expected.keys()):
+        if name not in actual or actual[name] != expected.get(name):
+            raise ValueError(f'{kind} inventory mismatch: {name}')
+
+
 def verify(run, pin, mappings):
     path = run / 'record.json'
     raw = path.read_bytes()
     if path.is_symlink() or hashlib.sha256(raw).hexdigest() != pin:
         raise ValueError('record digest mismatch')
     record = json.loads(raw)
-    if inventory(run, {'record.json'}) != record['reports']:
-        raise ValueError('report inventory mismatch')
+    try:
+        verify_files(run, record, mappings)
+    except (ValueError, KeyError, OSError, TypeError) as exc:
+        raise ValueError(f"recorded revision {record['source']['commit']}: {exc}") from exc
+    print('Verified', record['result'], record['source']['commit'])
+
+
+def verify_files(run, record, mappings):
+    check_inventory('report', record['reports'], inventory(run, {'record.json'}))
     check_run(run, record, (run / 'status').read_bytes())
     locations = {Path(record['scratch'])}
     if record['mode'] == 'all':
@@ -394,11 +424,9 @@ def verify(run, pin, mappings):
             raise ValueError('unexpected relocation')
         moved[old] = new
     scratch = Path(record['scratch'])
-    if inventory(moved.get(scratch, scratch)) != record['outputs']:
-        raise ValueError('output inventory mismatch')
+    check_inventory('output', record['outputs'], inventory(moved.get(scratch, scratch)))
     if record['mode'] == 'all' and application_files(moved.get(ide, ide), run, record) != record['applications']:
         raise ValueError('application inventory mismatch')
-    print('Verified', record['result'], record['source']['commit'])
 
 
 def main():

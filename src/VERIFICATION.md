@@ -34,7 +34,7 @@ The checker compares tracked files with the Git index before testing and again b
 
 Capture and recovery require one version per tool, matching the run log. Host and full runs also need the approved 564g ZIP digest and a successful check of the same path in both the log and host report. Recovery does not reopen the ZIP. Full runs additionally record the IDE builder and native compiler versions, the Win64 Lazarus units version and the cross-compiler version. Each compiler banner must match the version recorded for its build target. If an older run lacks this evidence, keep it unchanged and repeat the check on the intended revision.
 
-Capture and recovery both require [the expected PDF reports](#export-checks). Each orientation needs a single page count, size and rotation, with one unrotated page. All 20 images and 20 soft masks must have distinct listing numbers and appear on page 1. The centre, right and bottom paper samples must match the expected colour.
+Capture and recovery both require the [PDF reports, paper samples and rendering hashes](#export-checks).
 
 Before an authorised move preserve the entire run directory and its scratch directory. For a full build also preserve both executables under their original paths relative to the IDE root. Keep the original receipts unchanged. Record each old and new location privately. Never commit or upload these records.
 
@@ -82,7 +82,14 @@ Before requiring this check, record two fresh hosted runs with the same tested c
 
 ### Export checks
 
-The reference exports are single A4 pages, 842 × 595 points for Willowbrook and 595 × 842 points for portrait. Willowbrook has 20 images and 20 soft masks. The 300 dpi PNGs measure 3508 × 2481 pixels and 2481 × 3508 pixels. The two PNGs and the Willowbrook PDF rendered with Poppler at 1130 pixels must match the [reviewed reference hashes](../tools/exports.txt). Investigate rendering differences before changing any reference.
+Apply these criteria to fresh and preserved runs. Reject missing, empty or contradictory reports even when all three hashes match.
+
+- Each `pdfinfo` report must have exactly one entry each for `Pages`, `Page size` and `Page rot` on separate lines. Require one A4 page with zero rotation. Willowbrook must measure 842 × 595 points and portrait 595 × 842 points.
+- The Willowbrook `pdfimages -list` report must show exactly 20 images and 20 soft masks, all on page 1. Local verification also requires 40 distinct listing numbers and rejects unexpected rows.
+- The centre, right and bottom paper samples must each match RGB (160, 192, 224).
+- The 300 dpi PNGs measure 3508 × 2481 pixels and 2481 × 3508 pixels. Both PNGs and the Willowbrook PDF rendered with Poppler at 1130 pixels must match the [three reviewed hashes](../tools/exports.txt). Investigate rendering differences before changing any reference. Never regenerate expectations from the candidate.
+
+Use the [offline workflow replay](#github-actions) to compare local recovery and the independent GitHub step against the same damaged reports with unchanged rendering hashes.
 
 The suites cover the scenery groups, canvas interactions, file validation and undo, Trackpad alignment, picture rendering, symbol placement and native window behaviour. The manifest covers the 23 editor inputs, including the example, host patch and guides. It excludes this page and the manifest itself.
 

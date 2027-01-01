@@ -25,7 +25,8 @@ For each run, retain the private evidence location and original record digest se
 ## Investigate differences
 
 - Compare the approved base and candidate with the same inputs, tools and fonts. Retain every expected test and compare exact output, including order and repetitions. Check the affected [editing and rendering regressions](../../../src/VERIFICATION.md#editing-and-rendering-regressions). If the [input manifest](../../../src/review/SHA256SUMS) rejects a source or patch change, record that failure and stop. Later suites did not run.
-- For the fixed [export checks](../../../src/VERIFICATION.md#export-checks), compare the two direct PNGs and the Poppler render of the Willowbrook PDF against [all three reviewed hashes](../../../tools/exports.txt). Check both PDF page reports and the Willowbrook image and mask counts. If only the PDF render differs, inspect raster size and Poppler version. If direct PNGs differ too, check inputs, fonts and painting.
+- Apply the [PDF acceptance criteria](../../../src/VERIFICATION.md#export-checks) to both page reports, every image and soft mask, and all three paper samples. Reject invalid reports even if both direct PNGs and the Poppler render match [all three reviewed hashes](../../../tools/exports.txt). Record the first discrepancy with the full commit and any local edits. Use the [offline workflow replay](../../../src/VERIFICATION.md#github-actions) to compare damaged evidence with the independent GitHub checks.
+- If only the PDF render differs, inspect raster size and Poppler version. If direct PNGs differ too, check inputs, fonts and painting.
 - Preserve the differing output and record expected and actual results. Never regenerate acceptance references from a candidate. Require independent review and approval for any intended change to expectations.
 
 ## Report each check

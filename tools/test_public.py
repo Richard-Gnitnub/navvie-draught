@@ -64,15 +64,14 @@ def test_workflow(repo, scratch):
     receipt, = receipts.glob('public-*')
     verify('intact replay', True, complete_results)
 
-    def reject_evidence(name, case, data):
+    def reject_evidence(name, case, data, diagnostic=None):
         with damaged_file(receipt / name, data):
             verify(f'rejected {case}', False, ['FAIL incomplete public evidence'])
 
     reject_evidence('guidance', 'substituted guidance', (receipt / 'publication').read_bytes())
     reject_evidence('guidance', 'duplicate guidance', (receipt / 'guidance').read_bytes() * 2)
-    for name in ('guidance', 'landscape', 'portrait', 'images'):
-        reject_evidence(name, f'missing {name}', None)
-        reject_evidence(name, f'empty {name}', b'')
+    reject_evidence('guidance', 'missing guidance', None)
+    reject_evidence('guidance', 'empty guidance', b'')
     reject_bad_pdfs(receipt, reject_evidence)
 
     status = (receipt / 'status').read_bytes()
@@ -82,12 +81,19 @@ def test_workflow(repo, scratch):
 
 
 def reject_bad_pdfs(receipt, reject_evidence):
+    for name in ('landscape', 'portrait', 'images'):
+        reject_evidence(name, f'missing {name}', None)
+        reject_evidence(name, f'empty {name}', b'')
+
     for name, other in (('landscape', 'portrait'), ('portrait', 'landscape')):
         reject_evidence(name, f'wrong {name} orientation', (receipt / other).read_bytes())
         pages = (receipt / name).read_bytes()
         reject_evidence(name, f'multiple {name} pages', re.sub(rb'(?m)^Pages: +1$', b'Pages: 2', pages))
         rotated = re.sub(rb'(?m)^Page rot: +0$', b'Page rot: 90', pages)
         reject_evidence(name, f'rotated {name}', rotated)
+        embedded = pages.replace(b'\nPage rot:', b'\rPage rot:')
+        reject_evidence(name, f'embedded {name} rotation', embedded)
+        reject_evidence(name, f'hidden {name} rotation', b'Author: test\0Page rot: 90\n' + pages)
         reject_evidence(name, f'conflicting {name} rotation', pages + b'\nPage rot: 90\n')
         reject_evidence(name, f'duplicate {name} page count', pages + b'Pages: 1\n')
         reject_evidence(name, f'conflicting {name} size', pages + b'Page size: 1 x 1 pts\n')
@@ -99,7 +105,12 @@ def reject_bad_pdfs(receipt, reject_evidence):
         reject_evidence('images', f'missing {kind} row', listing.replace(row, b'', 1))
         reject_evidence('images', f'extra {kind} row', listing + row)
         wrong_page = re.sub(rb'^ *1 ', b'2 ', row)
-        reject_evidence('images', f'{kind} on page 2', listing.replace(row, wrong_page, 1))
+        reject_evidence('images', f'{kind} on page 2', listing.replace(row, wrong_page, 1),
+                        diagnostic=f'PDF {kind} on page 2')
+        joined = listing.replace(row, row.rstrip(b'\n') + b'\r', 1)
+        reject_evidence('images', f'joined {kind} rows', joined)
+        padded = b'\xc2\xa0' + row.lstrip()
+        reject_evidence('images', f'nonbreaking space before {kind} page', listing.replace(row, padded, 1))
 
 
 def test_portable(repo, run, tmp, pin):
@@ -132,6 +143,8 @@ def test_portable(repo, run, tmp, pin):
             assert record['source']['commit'] in check.stdout
         else:
             assert check.returncode and 'PASS' not in check.stdout, check
+            assert check.stderr.startswith('Evidence unavailable: '), check.stderr
+        return check
 
     run.rename(saved)
     scratch.rename(outputs)
@@ -145,7 +158,8 @@ def test_portable(repo, run, tmp, pin):
         for path in (saved / 'results', outputs / 'build/paint/willowbrook.pdf'):
             for changed in (None, b'changed'):
                 with damaged_file(path, changed):
-                    verify(False, *mapping)
+                    error = verify(False, *mapping).stderr
+                    assert record['source']['commit'] in error and path.name in error, error
         with damaged_file(saved / 'record.json', b'{}'):
             verify(False, *mapping)
         verify(False, '--map', tmp, outputs)
@@ -166,6 +180,7 @@ def test_portable(repo, run, tmp, pin):
         reject_record(result='PASS host', mode='host')
         reject_record(exit=1)
         reject_record(references={})
+        reject_record(reports=[])
         reject_record(toolchain='')
         print('PASS rejected incomplete or inconsistent run details')
         reject_record(source={**record['source'], 'branch': 'wrong-branch'})
@@ -260,9 +275,12 @@ def test_preserved_builds(run, outputs, tmp, tool):
 
     mapping = ['--map', record['scratch'], builds]
 
-    def accepts(digest):
+    def verify(digest):
         cmd = ['python3', '-B', tool, 'verify', saved, digest, *mapping]
-        return subprocess.run(cmd, env=env, capture_output=True).returncode == 0
+        return subprocess.run(cmd, env=env, capture_output=True, text=True)
+
+    def accepts(digest):
+        return verify(digest).returncode == 0
 
     pin = seal()
     assert not accepts(pin), 'Missing IDE archive accepted'
@@ -360,11 +378,27 @@ def test_preserved_builds(run, outputs, tmp, tool):
                 assert not accepts(seal()), f'Conflicting {name} accepted'
     print('PASS rejected duplicate and substituted safeguards')
 
-    def reject_preserved(name, case, data):
+    pin = seal()
+    with damaged_file(saved / 'portrait', None):
+        result = verify(pin)
+        assert result.returncode and source['commit'] in result.stderr, result
+        assert 'report inventory mismatch: portrait' in result.stderr, result
+
+    def reject_preserved(name, case, data, diagnostic=None):
         with damaged_file(saved / name, data):
-            assert not accepts(seal()), f'Accepted {case} in preserved reports'
+            result = verify(seal())
+            assert result.returncode, f'Accepted {case} in preserved reports'
+            assert source['commit'] in result.stderr, (case, result.stderr)
+            if data is None:
+                assert f'missing report {name}' in result.stderr, (case, result.stderr)
+            if diagnostic:
+                assert diagnostic in result.stderr, (case, result.stderr)
 
     reject_bad_pdfs(saved, reject_preserved)
+    conflict = (saved / 'landscape').read_bytes() + b'Pages: 2\n'
+    with damaged_file(saved / 'landscape', conflict), damaged_file(saved / 'portrait', b''):
+        result = verify(seal())
+        assert result.returncode and 'inconsistent landscape Pages' in result.stderr, result
     listing = (saved / 'images').read_bytes()
     reject_preserved('images', 'mask on page 2', listing + b'2 40 mask 12 12 - 1 1 image no 123 0 1 1 2B 1%\n')
     for kind in (b'image', b'smask'):
@@ -435,6 +469,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 raise AssertionError((case, expected, record))
         if log_line and log_line not in (evidence / 'log').read_text().splitlines():
             raise AssertionError((case, 'missing diagnostic', log_line))
+        if status == 'FAIL exports':
+            assert f"Revision: {fixture_git('rev-parse', 'HEAD')}" in run.stdout.splitlines(), run.stdout
         print('PASS rejected', case)
         return evidence
 
@@ -666,10 +702,28 @@ fi
     reject('contradictory PDF during capture', 'FAIL exports', REAL_INFO=shutil.which('pdfinfo'),
            log_line='Evidence unavailable: inconsistent landscape Page rot',
            PATH=tmp + os.pathsep + env['PATH'])
+    info.write_text('''#!/bin/bash
+set -eo pipefail
+if [ "$1" = portrait.pdf ]; then
+    "$REAL_INFO" "$@" | sed 's/^Pages: .*/Pages: 2/'
+else
+    exec "$REAL_INFO" "$@"
+fi
+''')
+    # Later paper damage must not hide the earlier page count discrepancy.
+    renderer = Path(tmp) / 'pdftoppm'
+    renderer.write_text('''#!/bin/sh
+if [ "$1" != -v ]; then printf damaged; fi
+exec "$REAL_RENDERER" "$@"
+''')
+    renderer.chmod(0o700)
+    reject('incorrect portrait page count during capture', 'FAIL exports', REAL_INFO=shutil.which('pdfinfo'),
+           REAL_RENDERER=shutil.which('pdftoppm'),
+           log_line='Evidence unavailable: inconsistent portrait Pages',
+           PATH=tmp + os.pathsep + env['PATH'])
     info.unlink()
 
     # Corrupt the real rasteriser output after rendering. Leave the reference untouched.
-    renderer = Path(tmp) / 'pdftoppm'
     renderer.write_text('''#!/bin/sh
 set -eu
 "$REAL_RENDERER" "$@"
