@@ -30,10 +30,22 @@ _Avoid_ “object” as a second name for an item.
 The **items** added to illustrate or annotate a **drawing**, including lettering, shapes and pictures. Clearing the artwork leaves the **trackplan item** in place.
 
 **SK9 file**\
-The established file format for exchanging editable **drawings** made in **Sketchboard**. A file can retain the saved **trackplan item** even when the **BOX file** is elsewhere.
+A historical **Sketchboard** file containing an editable **drawing**. It can retain the saved **trackplan item** even when the **BOX file** is elsewhere.
 
 **.sketchboard file**\
-The **Open Sketchboard** prototype’s editable **drawing** file, with **artwork** and an optional **track snapshot**. It has its own format, distinct from an **SK9 file**.
+The native editable **drawing** file of **Open Sketchboard**, containing its **artwork** and any saved **track snapshot**. Every migrated **drawing** also contains its **migration report**.
+
+**SK9 migration**\
+The transfer of a historical **drawing** into **Open Sketchboard** for continued editing, leaving the original **SK9 file** unchanged.
+
+**Complete migration**\
+An **SK9 migration** that preserves all required **drawing** content, appearance, measurements and editability.
+
+**Partial recovery**\
+The safe recovery of usable **drawing** content when **complete migration** cannot be achieved. The **migration report** identifies every loss and limitation.
+
+**Migration report**\
+The record within a migrated **drawing** identifying the source **SK9 file**, the outcome and any limitations of the **SK9 migration**.
 
 ### The layout in Templot
 
